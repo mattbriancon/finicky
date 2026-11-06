@@ -19,7 +19,9 @@
     <key>CFBundleShortVersionString</key>
     <string>4.2.2</string>
     <key>CFBundleVersion</key>
-    <string>4.2.2.2</string>
+    <string>4.2.2.3</string>
+    <key>FinickyConfigFormat</key>
+    <string>toml-cel-1</string>
     <key>FinickyInstrumentation</key>
     <string>passive-timing-2</string>
     <key>FinickyChromeHandoff</key>

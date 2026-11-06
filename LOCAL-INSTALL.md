@@ -1,55 +1,50 @@
 # Build and install locally
 
-This fork avoids a Chrome startup delay when Finicky opens a link in an explicit
-Chrome profile. It is based on Finicky 4.2.2. The change was tested on Apple Silicon
-with macOS 26.7 and Chrome 155. Intel and older macOS versions are not validated.
-
-## Prerequisites
-
-- Xcode Command Line Tools: run `xcode-select --install` if they are missing.
-- Node.js 22.12+, 24.x, or 26+, and Go 1.23.4 or newer.
-  With Homebrew: `brew install node go`.
-- Review the source and scripts before building. Dependency installation runs code
-  from the packages pinned in the npm and Go lockfiles.
+This fork uses a native AppKit menu-bar interface and TOML/CEL routing. It preserves the
+Chrome profile handoff. The local validation covers Apple Silicon; Intel binaries
+can be built with `BUILD_TARGET_ARCH=amd64`, but are not validated on this machine.
 
 ## Build
 
-From the source directory:
+Install Xcode Command Line Tools and Go 1.23.4 or newer. From the checkout:
 
-```sh
+```bash
 bash scripts/build-local.sh
 ```
 
-The helper installs locked dependencies, builds the UI and configuration API, runs
-tests, builds Finicky for the host architecture, and ad-hoc signs and verifies the
-bundle. It writes `build/local/Finicky.app`. It does not replace the installed app,
-change the routing configuration, open a browser, or require `sudo`.
+The script downloads the pinned Go dependencies, runs offline tests and hidden
+AppKit tests, builds the app, and ad-hoc signs and verifies it. The result is
+`build/local/Finicky.app`. No Node toolchain, Apple Developer account, or sudo is
+required. It does not replace the installed app or open browser links.
 
-Ad-hoc signing requires no Apple Developer account. It seals the locally built
-bundle; it does not notarize it or establish that the source or dependencies are
-trustworthy. Managed-device policy can still prevent execution.
+Set `SDKROOT` explicitly if the selected developer tools and default SDK differ.
+The helper otherwise uses the selected tools' `MacOSX.sdk` alias.
 
-Do not run `scripts/build.sh` directly for this workflow: without a staging flag,
-that upstream script replaces `/Applications/Finicky.app`.
+## Install
 
-## Install and undo
+1. Back up the current `/Applications/Finicky.app` and its routing config.
+2. Create `~/.config/finicky/finicky.toml` using [the example](examples/finicky.toml)
+   and your actual Chrome profile names. JavaScript and TypeScript configs are not
+   loaded by this version.
+3. Validate before replacing the running app:
 
-1. Quit Finicky from its menu bar icon. In Finder, compress the current
-   `/Applications/Finicky.app` and keep the ZIP as your rollback copy.
-2. Copy `build/local/Finicky.app` into `/Applications`, replacing the existing app.
-3. Open Finicky. Keep it as the default browser and keep your existing routing
-   configuration. Chrome does not need to restart.
+```bash
+build/local/Finicky.app/Contents/MacOS/Finicky --check-config
+build/local/Finicky.app/Contents/MacOS/Finicky --explain https://app.ddog-gov.com/
+```
 
-To undo, quit Finicky, restore the app from your backup, and reopen it. Do not remove
-your routing configuration.
+4. Quit Finicky, copy the built app into `/Applications`, and reopen it. Keep it as
+   your default browser. Chrome does not need to restart.
 
-This uses an internal Chrome handoff protocol. Chrome updates may require changes.
-Other browsers, background opens, custom arguments, and opens without an explicit
-profile keep the original launch path. If Chrome is closed, Finicky starts it normally.
+Click the menu-bar icon for configuration status and error details. **Open Config**
+opens the file in TextEdit; **View Logs** opens its diagnostic log in Console. Invalid reloads keep the last
+working config. Errors on startup temporarily fall back to Safari.
 
-Local builds disable the upstream update check. Rebuild intentionally when adopting
-changes; a Homebrew reinstall can replace this fork with the official app.
+## Undo
 
-The fork keeps bounded local timing metadata, including hostnames, app/profile names,
-and durations, without URL paths or queries. These diagnostics do not upload records.
-See [CHROME-HANDOFF.md](CHROME-HANDOFF.md) and [PASSIVE-TIMING.md](PASSIVE-TIMING.md).
+Quit Finicky, restore the backed-up app and the config format that app expects,
+and reopen it. Keep both the previous TypeScript config and app when migrating.
+
+The app is ad-hoc signed rather than notarized. Managed-device policy can still
+block execution. Upstream updates are disabled; rebuild intentionally. See
+[CHROME-HANDOFF.md](CHROME-HANDOFF.md) for Chrome compatibility limitations.

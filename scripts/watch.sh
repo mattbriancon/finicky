@@ -1,4 +1,5 @@
 #!/bin/bash
-
-fd . --type f packages/config-api packages/finicky-ui apps/finicky \
-  | entr -r sh -c 'clear && ./scripts/build.sh && killall Finicky && echo "$?"'
+set -euo pipefail
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo_root"
+fd . --type f apps/finicky/src apps/finicky/tests examples | entr -r bash scripts/build-local.sh

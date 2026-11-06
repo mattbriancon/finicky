@@ -1,4 +1,5 @@
 #!/bin/bash
-
-fd . --type f packages/config-api packages/finicky-ui apps/finicky \
-  | entr -r sh -c 'clear && DEBUG=true ./scripts/build.sh && ./build/Finicky.app/Contents/MacOS/Finicky && echo "$?"'
+set -euo pipefail
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo_root"
+fd . --type f apps/finicky/src apps/finicky/tests examples | entr -r bash -c 'bash scripts/build-local.sh && build/local/Finicky.app/Contents/MacOS/Finicky --menu'

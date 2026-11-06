@@ -1,0 +1,47 @@
+# Rules run in order; the first match wins.
+default_browser = "chrome"
+
+[options]
+keep_running = true
+hide_icon = false
+log_requests = false
+
+[browsers.chrome]
+app = "Google Chrome"
+
+# Change these names to the names displayed in Chrome's profile picker.
+[browsers.work]
+app = "Google Chrome"
+profile = "Work"
+open_in_background = false
+
+[browsers.gov]
+app = "Google Chrome"
+profile = "Gov"
+open_in_background = false
+
+[[rules]]
+name = "commercial-staging"
+browser = "work"
+when = 'url.host == "staging-fed.dog" || url.host.endsWith(".staging-fed.dog")'
+
+[[rules]]
+name = "govcloud"
+browser = "gov"
+when = '''
+["ddog-gov.com", "fed.dog", "slack-gov.com"].exists(
+  domain, url.host == domain || url.host.endsWith("." + domain)
+) || (
+  url.host == "accounts.google.com" &&
+  "idpid" in url.query && url.query["idpid"] == "C03lf3ewa"
+)
+'''
+
+[[rules]]
+name = "work"
+browser = "work"
+when = '''
+["datadoghq.com", "ddbuild.io", "prod.dog", "staging.dog"].exists(
+  domain, url.host == domain || url.host.endsWith("." + domain)
+)
+'''

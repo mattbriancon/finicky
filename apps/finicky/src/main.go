@@ -9,503 +9,278 @@ package main
 import "C"
 
 import (
-	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"finicky/browser"
 	"finicky/config"
 	"finicky/logger"
+	"finicky/menu"
 	"finicky/shorturl"
 	"finicky/timing"
+	"finicky/util"
 	"finicky/version"
-	"finicky/window"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
-
-	"github.com/dop251/goja"
 )
-
-//go:embed assets/finickyConfigAPI.js
-var embeddedFiles embed.FS
-
-type ProcessInfo struct {
-	Name     string `json:"name"`
-	BundleID string `json:"bundleId"`
-	Path     string `json:"path"`
-}
-
-type UpdateInfo struct {
-	ReleaseInfo        *version.ReleaseInfo
-	UpdateCheckEnabled bool
-}
 
 type URLInfo struct {
 	Trace            *timing.Trace
 	URL              string
-	Opener           *ProcessInfo
+	Opener           config.Opener
 	OpenInBackground bool
 }
 
-type ConfigInfo struct {
-	Handlers       int16
-	Rewrites       int16
-	DefaultBrowser string
-	ConfigPath     string
-}
-
-// FIXME: Clean up app global stae
 var metrics *timing.Recorder
-
-var urlListener chan URLInfo = make(chan URLInfo)
-var windowClosed chan struct{} = make(chan struct{})
-var vm *config.VM
-
-var forceWindowOpen bool = false
-var queueWindowOpen chan bool = make(chan bool)
-var lastError error
-var dryRun bool = false
-var updateInfo UpdateInfo
-var configInfo *ConfigInfo
-var currentConfigState *config.ConfigState
-var shouldKeepRunning bool = true
+var urlListener = make(chan URLInfo, 64)
+var menuOpened = make(chan struct{}, 1)
+var reloadRequested = make(chan struct{}, 1)
+var attentionRequired bool
 
 func main() {
-	startTime := time.Now()
-	logger.Setup()
-	if home, err := os.UserHomeDir(); err == nil {
-		metrics = timing.New(filepath.Join(home, "Library", "Logs", "Finicky", "timing"))
-		metrics.Record(timing.Event{Kind: "session_started"})
-	}
 	runtime.LockOSThread()
-
-	// Define command line flags
-	configPathPtr := flag.String("config", "", "Path to custom configuration file")
-	windowPtr := flag.Bool("window", false, "Force window to open")
-	dryRunPtr := flag.Bool("dry-run", false, "Simulate without actually opening browsers")
+	custom := flag.String("config", "", "Path to a TOML config")
+	openMenu := flag.Bool("menu", false, "Open the menu-bar menu at launch")
+	dryRun := flag.Bool("dry-run", false, "Do not launch browsers")
+	check := flag.Bool("check-config", false, "Validate the config and exit without starting the app")
+	explain := flag.String("explain", "", "Explain routing for a URL without opening it or resolving short links")
 	flag.Parse()
-
-	// Use the parsed values
-	customConfigPath := *configPathPtr
-	if customConfigPath != "" {
-		slog.Debug("Using custom config path", "path", customConfigPath)
+	home, err := util.UserHomeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-
-	if *windowPtr {
-		forceWindowOpen = true
-	}
-
-	dryRun = *dryRunPtr
-
-	currentVersion := version.GetCurrentVersion()
-	commitHash, buildDate := version.GetBuildInfo()
-	slog.Info("Starting Finicky", "version", currentVersion)
-	slog.Debug("Build info", "buildDate", buildDate, "commitHash", commitHash)
-
-	go func() {
-		is_default_browser, err := setDefaultBrowser()
-		if err != nil {
-			slog.Debug("Failed checking if we are the default browser", "error", err)
-		} else if !is_default_browser {
-			slog.Debug("Finicky is not the default browser")
+	store := &config.Store{Home: home, CustomPath: *custom, Validate: validateProfiles}
+	store.Reload(true)
+	if *check || *explain != "" {
+		if store.LastError != nil {
+			fmt.Fprintln(os.Stderr, store.LastError)
+			os.Exit(1)
+		}
+		if *explain != "" {
+			decision, err := store.Active.Route(*explain, config.Opener{}, nil)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			// Explanations identify the decision without echoing authentication URLs.
+			decision.Browser.URL = "[omitted]"
+			for i := range decision.Browser.Args {
+				decision.Browser.Args[i] = "[omitted]"
+			}
+			data, _ := json.MarshalIndent(decision, "", "  ")
+			fmt.Println(string(data))
 		} else {
-			slog.Debug("Finicky is the default browser")
+			fmt.Printf("Valid: %s (%d rules)\n", store.ResolvedPath, len(store.Active.Rules))
+		}
+		return
+	}
+	if err := logger.Setup(home); err != nil {
+		slog.Error("Could not create diagnostic log", "error", err)
+	}
+	metrics = timing.New(filepath.Join(home, "Library/Logs/Finicky/timing"))
+	metrics.Record(timing.Event{Kind: "session_started"})
+	revision, built := version.GetBuildInfo()
+	slog.Info("Starting Finicky", "revision", revision, "built", built)
+	publishConfig(store, home)
+	go func() {
+		if _, err := setDefaultBrowser(); err != nil {
+			slog.Warn("Could not set default browser", "error", err)
 		}
 	}()
-
-	namespace := "finickyConfig"
-	configChange := make(chan struct{})
-	cfw, err := config.NewConfigFileWatcher(customConfigPath, namespace, configChange)
-
-	if err != nil {
-		handleFatalError(fmt.Sprintf("Failed to setup config file watcher: %v", err))
+	interactive := false
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var idle <-chan time.Time
+	keepRunning := func() bool {
+		return interactive || attentionRequired || store.Active == nil || store.Active.Options.KeepRunning
 	}
-
-	vm, err = setupVM(cfw, embeddedFiles, namespace)
-	if err != nil {
-		handleFatalError(err.Error())
+	scheduleIdle := func() {
+		if keepRunning() {
+			idle = nil
+		} else {
+			idle = time.After(2 * time.Second)
+		}
 	}
-
-	slog.Debug("VM setup complete", "duration", fmt.Sprintf("%.2fms", float64(time.Since(startTime).Microseconds())/1000))
-
-	go checkForUpdates()
-
-	const oneDay = 24 * time.Hour
-
-	var showingWindow bool = false
-	timeoutChan := time.After(1 * time.Second)
-	updateChan := time.After(oneDay)
-
-	shouldKeepRunning = getKeepRunning()
-	if shouldKeepRunning {
-		timeoutChan = nil
-	}
-
+	scheduleIdle()
+	hideIcon := store.Active != nil && store.Active.Options.HideIcon
+	initialKeepRunning := keepRunning()
 	go func() {
-		slog.Info("Listening for events...")
 		for {
 			select {
-			case urlInfo := <-urlListener:
-				startTime := time.Now()
-
-				url := urlInfo.URL
-				if urlInfo.Trace != nil {
-					urlInfo.Trace.Stage("queue_wait", urlInfo.Trace.Received, false)
-				}
-
-				slog.Info("URL received", "url", url)
-
-				var browserConfig *browser.BrowserConfig
-				var err error
-
-				if vm != nil {
-					browserConfig, err = evaluateURL(vm.Runtime(), url, urlInfo.Opener, urlInfo.Trace)
-					if err != nil {
-						handleRuntimeError(err)
-					}
-				} else {
-					slog.Warn("No configuration available, using default configuration")
-				}
-
-				if browserConfig == nil {
-					browserConfig = &browser.BrowserConfig{
-						Name:             "com.apple.Safari",
-						AppType:          "bundleId",
-						OpenInBackground: &urlInfo.OpenInBackground,
-						Profile:          "",
-						Args:             []string{},
-						URL:              url,
+			case info := <-urlListener:
+				info.Trace.Stage("queue_wait", info.Trace.Received, false)
+				decision, err := evaluateURL(store.Active, info.URL, info.Opener, info.Trace, *dryRun)
+				if err != nil {
+					slog.Error("Routing failed; using default browser", "error", err)
+					statusError(store, home, err)
+					if store.Active != nil {
+						decision.Browser = defaultBrowser(store.Active, info.URL)
+					} else {
+						decision.Browser = defaultBrowser(nil, info.URL)
 					}
 				}
-
-				background := urlInfo.OpenInBackground
-				if browserConfig.OpenInBackground != nil {
-					background = *browserConfig.OpenInBackground
+				if decision.Browser.Name == "" {
+					decision.Browser = defaultBrowser(store.Active, info.URL)
 				}
-				urlInfo.Trace.Record(timing.Event{Kind: "dispatch_started", Host: timing.Host(browserConfig.URL), App: browserConfig.Name, Profile: browserConfig.Profile, Background: background, DryRun: dryRun})
-				dispatchStart := time.Now()
-				launchErr := browser.LaunchBrowser(*browserConfig, dryRun, urlInfo.OpenInBackground, urlInfo.Trace)
-				urlInfo.Trace.Stage("dispatch_completed", dispatchStart, launchErr != nil)
-				if err := launchErr; err != nil {
-					slog.Error("Failed to start browser", "error", err)
+				background := info.OpenInBackground
+				if decision.Browser.OpenInBackground != nil {
+					background = *decision.Browser.OpenInBackground
 				}
-
-				slog.Debug("Time taken evaluating URL and opening browser", "duration", fmt.Sprintf("%.2fms", float64(time.Since(startTime).Microseconds())/1000))
-
-				if !showingWindow && !shouldKeepRunning {
-					timeoutChan = time.After(2 * time.Second)
+				info.Trace.Record(timing.Event{Kind: "dispatch_started", Host: timing.Host(decision.Browser.URL), App: decision.Browser.Name, Profile: decision.Browser.Profile, Background: background, DryRun: *dryRun})
+				start := time.Now()
+				launchErr := browser.LaunchBrowser(decision.Browser, *dryRun, info.OpenInBackground, info.Trace)
+				info.Trace.Stage("dispatch_completed", start, launchErr != nil)
+				if launchErr != nil {
+					slog.Error("Could not open link", "error", launchErr)
+					statusError(store, home, launchErr)
+				}
+				scheduleIdle()
+			case <-ticker.C:
+				if store.Reload(false) {
+					publishConfig(store, home)
+					scheduleIdle()
+				}
+			case <-reloadRequested:
+				store.Reload(true)
+				publishConfig(store, home)
+				scheduleIdle()
+			case <-menuOpened:
+				interactive = true
+				idle = nil
+			case <-idle:
+				if keepRunning() {
+					idle = nil
 				} else {
-					timeoutChan = nil
+					os.Exit(0)
 				}
-
-			case <-configChange:
-				startTime := time.Now()
-				var setupErr error
-				vm, setupErr = setupVM(cfw, embeddedFiles, namespace)
-				if setupErr != nil {
-					handleRuntimeError(setupErr)
-				}
-				slog.Debug("VM refresh complete", "duration", fmt.Sprintf("%.2fms", float64(time.Since(startTime).Microseconds())/1000))
-				shouldKeepRunning = getKeepRunning()
-
-			case shouldShowWindow := <-queueWindowOpen:
-				if !showingWindow && shouldShowWindow {
-					go ShowConfigWindow()
-					showingWindow = true
-					timeoutChan = nil
-				}
-
-			case <-updateChan:
-				go checkForUpdates()
-				updateChan = time.After(oneDay)
-
-			case <-windowClosed:
-				if !shouldKeepRunning {
-					slog.Info("Exiting due to window closed")
-					tearDown()
-				} else {
-					slog.Debug("Window closed")
-				}
-
-			case <-timeoutChan:
-				slog.Info("Exiting due to timeout")
-				tearDown()
 			}
 		}
 	}()
-
-	showIcon := !getHideIcon()
-	C.RunApp(C.bool(forceWindowOpen), C.bool(showIcon), C.bool(shouldKeepRunning))
+	// Reading mutable config state is confined to the event loop after RunApp starts.
+	C.RunApp(C.bool(*openMenu), C.bool(!hideIcon), C.bool(initialKeepRunning))
 }
 
-func handleRuntimeError(err error) {
-	slog.Error("Failed evaluating url", "error", err)
-	lastError = err
-	go QueueWindowDisplay(1)
+func publishConfig(store *config.Store, home string) {
+	if store.LastError != nil {
+		slog.Error("Configuration reload rejected", "path", store.ResolvedPath, "error", store.LastError)
+		statusError(store, home, store.LastError)
+		return
+	}
+	attentionRequired = false
+	logger.SetVerbose(store.Active.Options.LogRequests)
+	message := fmt.Sprintf("Loaded configuration\n%d rules · loaded %s", len(store.Active.Rules), store.LoadedAt.Format("15:04:05"))
+	targets := make([]string, 0, len(store.Active.Browsers))
+	for name := range store.Active.Browsers {
+		targets = append(targets, name)
+	}
+	sort.Strings(targets)
+	for _, name := range targets {
+		b := store.Active.Browsers[name]
+		message += "\n" + name + " → " + b.App
+		if b.Profile != "" {
+			message += " (" + b.Profile + ")"
+		}
+	}
+	revision, _ := version.GetBuildInfo()
+	message += "\n\nBuild: " + revision
+	slog.Info("Loaded configuration", "path", store.ResolvedPath, "rules", len(store.Active.Rules))
+	menu.SetStatus(store.ResolvedPath, message, logger.Path(home), false)
 }
 
-func getKeepRunning() bool {
-	if vm == nil {
-		return false
+func statusError(store *config.Store, home string, err error) {
+	message := "Finicky needs attention\n" + err.Error()
+	if store.Active != nil {
+		message += "\n\nStill using the last valid configuration loaded at " + store.LoadedAt.Format("15:04:05") + " from " + store.LoadedPath
+	} else {
+		message += "\n\nNo valid configuration is loaded. Links use Safari until this is fixed."
 	}
-
-	keepRunning, err := vm.Runtime().RunString("finickyConfigAPI.getOption('keepRunning', finalConfig, true)")
-	if err != nil {
-		return false
-	}
-	result := keepRunning.ToBoolean()
-
-	return result
+	attentionRequired = true
+	menu.SetStatus(store.ResolvedPath, message, logger.Path(home), true)
 }
 
-func getHideIcon() bool {
-	if vm == nil {
-		return false
+func defaultBrowser(c *config.Config, raw string) browser.BrowserConfig {
+	if c != nil {
+		return c.Default(raw).Browser
 	}
+	return browser.BrowserConfig{Name: "com.apple.Safari", AppType: "bundleId", URL: raw}
+}
 
-	hideIcon, err := vm.Runtime().RunString("finickyConfigAPI.getOption('hideIcon', finalConfig, false)")
-	if err != nil {
-		return false
+func evaluateURL(c *config.Config, raw string, opener config.Opener, trace *timing.Trace, dryRun bool) (config.Decision, error) {
+	if c == nil {
+		return config.Decision{Rule: "fallback", Browser: defaultBrowser(nil, raw)}, nil
 	}
-	result := hideIcon.ToBoolean()
-
-	return result
+	start := time.Now()
+	resolved := raw
+	if !dryRun {
+		var err error
+		resolved, err = shorturl.ResolveURL(raw)
+		trace.Stage("resolution", start, err != nil)
+		if err != nil {
+			resolved = raw
+			slog.Debug("Short link resolution failed; keeping original URL")
+		}
+	}
+	trace.Record(timing.Event{Kind: "resolved", Host: timing.Host(resolved)})
+	start = time.Now()
+	keys := make(map[string]bool)
+	for key, value := range util.GetModifierKeys() {
+		if key == "capsLock" {
+			key = "caps_lock"
+		}
+		keys[key] = value
+	}
+	decision, err := c.Route(resolved, opener, keys)
+	trace.Stage("routing", start, err != nil)
+	return decision, err
 }
 
 //export HandleURL
-func HandleURL(url *C.char, name *C.char, bundleId *C.char, path *C.char, openInBackground C.bool) {
+func HandleURL(raw *C.char, name *C.char, bundleID *C.char, path *C.char, background C.bool) {
 	received := time.Now()
-	var opener ProcessInfo
-
-	if name != nil && bundleId != nil && path != nil {
-		opener = ProcessInfo{
-			Name:     C.GoString(name),
-			BundleID: C.GoString(bundleId),
-			Path:     C.GoString(path),
+	opener := config.Opener{Name: C.GoString(name), BundleID: C.GoString(bundleID), Path: C.GoString(path)}
+	value := C.GoString(raw)
+	if strings.HasPrefix(value, "finicky://open/") {
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "finicky://open/"))
+		if err != nil {
+			slog.Warn("Invalid finicky link encoding")
+			return
 		}
+		value = string(decoded)
 	}
-
-	urlString := C.GoString(url)
-
-	// Handle finicky:// protocol URLs by extracting and decoding the embedded URL
-	if strings.HasPrefix(urlString, "finicky://open/") {
-		encodedURL := strings.TrimPrefix(urlString, "finicky://open/")
-		if decodedBytes, err := base64.StdEncoding.DecodeString(encodedURL); err == nil {
-			urlString = string(decodedBytes)
-			slog.Debug("Decoded finicky protocol URL", "original", C.GoString(url), "decoded", urlString)
-		} else {
-			slog.Warn("Failed to decode finicky protocol URL", "error", err, "url", C.GoString(url))
-		}
-	}
-
-	urlListener <- URLInfo{
-		URL:              urlString,
-		Trace:            metrics.Begin(urlString, received, opener.BundleID),
-		Opener:           &opener,
-		OpenInBackground: bool(openInBackground),
-	}
+	urlListener <- URLInfo{URL: value, Opener: opener, OpenInBackground: bool(background), Trace: metrics.Begin(value, received, opener.BundleID)}
 }
 
 //export ObserveForeground
-func ObserveForeground(bundleID *C.char) {
-	metrics.Foreground(C.GoString(bundleID))
-}
+func ObserveForeground(bundleID *C.char) { metrics.Foreground(C.GoString(bundleID)) }
 
-func evaluateURL(vm *goja.Runtime, url string, opener *ProcessInfo, trace *timing.Trace) (*browser.BrowserConfig, error) {
-	resolveStart := time.Now()
-	resolvedURL, err := shorturl.ResolveURL(url)
-	trace.Stage("resolution", resolveStart, err != nil)
-	trace.Record(timing.Event{Kind: "resolved", Host: timing.Host(resolvedURL)})
-	routeStart := time.Now()
-	var routeFailed bool
-	defer func() { trace.Stage("routing", routeStart, routeFailed) }()
-	if err != nil {
-		// Continue with original URL if resolution fails
-		slog.Info("Failed to resolve short URL", "error", err)
-
-	} else {
-		url = resolvedURL
-	}
-
-	vm.Set("url", resolvedURL)
-
-	if opener != nil {
-		vm.Set("opener", map[string]interface{}{
-			"name":     opener.Name,
-			"bundleId": opener.BundleID,
-			"path":     opener.Path,
-		})
-		slog.Debug("Setting opener", "name", opener.Name, "bundleId", opener.BundleID, "path", opener.Path)
-	} else {
-		vm.Set("opener", nil)
-		slog.Debug("No opener detected")
-	}
-
-	openResult, err := vm.RunString("finickyConfigAPI.openUrl(url, opener, finalConfig)")
-	if err != nil {
-		routeFailed = true
-		return nil, fmt.Errorf("failed to evaluate URL in config: %v", err)
-	}
-
-	resultJSON := openResult.ToObject(vm).Export()
-	resultBytes, err := json.Marshal(resultJSON)
-	if err != nil {
-		routeFailed = true
-		return nil, fmt.Errorf("failed to process browser configuration: %v", err)
-	}
-
-	var browserResult browser.BrowserResult
-
-	if err := json.Unmarshal(resultBytes, &browserResult); err != nil {
-		routeFailed = true
-		return nil, fmt.Errorf("failed to parse browser configuration: %v", err)
-	}
-
-	slog.Debug("Final browser options",
-		"name", browserResult.Browser.Name,
-		"openInBackground", browserResult.Browser.OpenInBackground,
-		"profile", browserResult.Browser.Profile,
-		"args", browserResult.Browser.Args,
-		"appType", browserResult.Browser.AppType,
-	)
-	var resultErr error
-	if browserResult.Error != "" {
-		routeFailed = true
-		resultErr = fmt.Errorf("%s", browserResult.Error)
-	}
-	return &browserResult.Browser, resultErr
-}
-
-func handleFatalError(errorMessage string) {
-	slog.Error("Fatal error", "msg", errorMessage)
-	lastError = fmt.Errorf("%s", errorMessage)
-	forceWindowOpen = true
-}
-
-//export QueueWindowDisplay
-func QueueWindowDisplay(openWindow int32) {
-	queueWindowOpen <- openWindow != 0
-}
-
-//export ShowConfigWindow
-func ShowConfigWindow() {
-	slog.Debug("Showing window")
-	window.ShowWindow()
-
-	// Send version information
-	currentVersion := version.GetCurrentVersion()
-	window.SendMessageToWebView("version", currentVersion)
-
-}
-
-//export WindowDidClose
-func WindowDidClose() {
-	windowClosed <- struct{}{}
-}
-
-func checkForUpdates() {
-	var runtime *goja.Runtime
-	if vm != nil {
-		runtime = vm.Runtime()
-	}
-
-	releaseInfo, updateCheckEnabled, err := version.CheckForUpdatesIfEnabled(runtime)
-	if err != nil {
-		slog.Error("Error checking for updates", "error", err)
-	}
-
-	updateInfo = UpdateInfo{
-		ReleaseInfo:        releaseInfo,
-		UpdateCheckEnabled: updateCheckEnabled,
-	}
-
-	if updateInfo.ReleaseInfo != nil && updateInfo.ReleaseInfo.HasUpdate {
-		slog.Info("New version is available", "version", updateInfo.ReleaseInfo.LatestVersion)
-	}
-
-	if updateInfo.ReleaseInfo != nil {
-		window.SendMessageToWebView("updateInfo", map[string]interface{}{
-			"version":            updateInfo.ReleaseInfo.LatestVersion,
-			"hasUpdate":          updateInfo.ReleaseInfo.HasUpdate,
-			"updateCheckEnabled": updateInfo.UpdateCheckEnabled,
-			"downloadUrl":        updateInfo.ReleaseInfo.DownloadUrl,
-			"releaseUrl":         updateInfo.ReleaseInfo.ReleaseUrl,
-		})
-	} else {
-		window.SendMessageToWebView("updateInfo", map[string]interface{}{
-			"version":            "",
-			"hasUpdate":          false,
-			"updateCheckEnabled": updateInfo.UpdateCheckEnabled,
-			"downloadUrl":        "",
-			"releaseUrl":         "",
-		})
+//export MenuOpened
+func MenuOpened() {
+	select {
+	case menuOpened <- struct{}{}:
+	default:
 	}
 }
 
-func tearDown() {
-	checkForUpdates()
-	slog.Info("Exiting...")
-	os.Exit(0)
+//export ReloadConfig
+func ReloadConfig() {
+	select {
+	case reloadRequested <- struct{}{}:
+	default:
+	}
 }
 
-func setupVM(cfw *config.ConfigFileWatcher, embeddedFS embed.FS, namespace string) (*config.VM, error) {
-	shouldLogToFile := true
-	var err error
-
-	defer func() {
-		err = logger.SetupFile(shouldLogToFile)
-		if err != nil {
-			slog.Warn("Failed to setup file logging", "error", err)
+func validateProfiles(c *config.Config) error {
+	for name, target := range c.Browsers {
+		if target.Profile != "" && !browser.HasProfile(target.App, target.Profile) {
+			return fmt.Errorf("browser %q: profile %q was not found in %s; use its Chrome profile name", name, target.Profile, target.App)
 		}
-	}()
-
-	currentBundlePath, configPath, err := cfw.BundleConfig()
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to read config: %v", err)
 	}
-
-	if currentBundlePath != "" {
-		vm, err := config.New(embeddedFS, namespace, currentBundlePath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to setup VM: %v", err)
-		}
-
-		// Update logging preference based on VM if available
-		shouldLogToFile = vm.ShouldLogToFile(false)
-
-		currentConfigState = vm.GetConfigState()
-
-		if currentConfigState != nil {
-			configInfo = &ConfigInfo{
-				Handlers:       currentConfigState.Handlers,
-				Rewrites:       currentConfigState.Rewrites,
-				DefaultBrowser: currentConfigState.DefaultBrowser,
-				ConfigPath:     configPath,
-			}
-
-			window.SendMessageToWebView("config", map[string]interface{}{
-				"handlers":       configInfo.Handlers,
-				"rewrites":       configInfo.Rewrites,
-				"defaultBrowser": configInfo.DefaultBrowser,
-				"configPath":     configInfo.ConfigPath,
-			})
-		} else if configInfo != nil {
-			window.SendMessageToWebView("config", map[string]interface{}{
-				"handlers":       0,
-				"rewrites":       0,
-				"defaultBrowser": "",
-				"configPath":     configInfo.ConfigPath,
-			})
-		}
-
-		return vm, nil
-	}
-
-	return nil, nil
+	return nil
 }

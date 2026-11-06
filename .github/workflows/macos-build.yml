@@ -26,19 +26,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: |
-            packages/config-api/package-lock.json
-            packages/finicky-ui/package-lock.json
-
       - name: Set up Go
         uses: actions/setup-go@v4
         with:
-          go-version: '1.21'
+          go-version-file: apps/finicky/src/go.mod
           cache-dependency-path: |
             apps/finicky/src/go.sum
 
@@ -63,14 +54,14 @@ jobs:
 
       - name: Create archive
         run: |
-          cd apps/finicky/build
+          cd build/local
           tar -czf Finicky-${{ matrix.architecture }}.tar.gz Finicky-${{ matrix.architecture }}.app
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: Finicky-${{ matrix.architecture }}
-          path: apps/finicky/build/Finicky-${{ matrix.architecture }}.tar.gz
+          path: build/local/Finicky-${{ matrix.architecture }}.tar.gz
           retention-days: 30
 
   create-universal-binary:

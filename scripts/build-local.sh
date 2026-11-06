@@ -1,74 +1,73 @@
 #!/bin/bash
-# Build and ad-hoc sign locally. Never replace or launch an installed app.
+# Build and ad-hoc sign locally without replacing the installed application.
 set -euo pipefail
-
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
 if [ "$(uname -s)" != Darwin ]; then
-    echo 'This build requires macOS.' >&2
-    exit 1
+	echo 'This build requires macOS.' >&2
+	exit 1
 fi
-for build_tool in node npm go xcrun codesign ditto; do
-    if ! command -v "$build_tool" >/dev/null 2>&1; then
-        echo "Missing dependency: $build_tool. See LOCAL-INSTALL.md." >&2
-        exit 1
-    fi
+for build_tool in go xcrun codesign ditto; do
+	command -v "$build_tool" >/dev/null || {
+		echo "Missing dependency: $build_tool" >&2
+		exit 1
+	}
 done
-xcrun --find clang >/dev/null
-node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (!((major === 22 && minor >= 12) || major === 24 || major >= 26)) { console.error("Node.js 22.12+, 24.x, or 26+ is required."); process.exit(1); }'
-
-echo 'Installing dependencies from the committed lockfiles...'
-(cd packages/config-api && npm ci && npm run build && npm run generate-types)
-(cd packages/finicky-ui && npm ci && npm run build)
-mkdir -p apps/finicky/src/assets/templates
-cp packages/config-api/dist/finickyConfigAPI.js apps/finicky/src/assets/finickyConfigAPI.js
-cp -R packages/finicky-ui/dist/. apps/finicky/src/assets/templates/
-
+# Prefer the SDK alias shipped with the selected developer tools over a stray newer SDK.
+if [ -z "${SDKROOT:-}" ]; then
+	developer_dir=$(xcode-select -p)
+	for sdk in "$developer_dir/SDKs/MacOSX.sdk" "$developer_dir/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"; do
+		if [ -d "$sdk" ]; then
+			export SDKROOT="$sdk"
+			break
+		fi
+	done
+fi
 export CGO_ENABLED=1
 export GOOS=darwin
-export GOARCH=$(go env GOHOSTARCH)
 export CGO_CFLAGS="${CGO_CFLAGS:-} -mmacosx-version-min=12.0"
 export CGO_LDFLAGS="${CGO_LDFLAGS:-} -mmacosx-version-min=12.0"
-echo 'Running tests; no browser is opened...'
-bash scripts/test-ui-bridge.sh
-npm --prefix packages/config-api test -- --run
-go test -C apps/finicky/src -mod=readonly ./...
+host_arch=$(go env GOHOSTARCH)
+target_arch=${BUILD_TARGET_ARCH:-$host_arch}
+case "$target_arch" in arm64 | amd64) ;; *)
+	echo "Unsupported architecture: $target_arch" >&2
+	exit 1
+	;;
+esac
+
+echo 'Running offline tests; no browser is opened...'
+GOARCH="$host_arch" go test -C apps/finicky/src -mod=readonly ./...
+bash scripts/test-native-ui.sh
 
 mkdir -p build/local
 build_stage=$(mktemp -d "$repo_root/build/local/.build.XXXXXX")
 trap 'rm -rf "$build_stage"' EXIT
-app="$build_stage/Finicky.app"
+app_name=Finicky.app
+if [ -n "${BUILD_TARGET_ARCH:-}" ]; then app_name="Finicky-$target_arch.app"; fi
+app="$build_stage/$app_name"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -R apps/finicky/assets/. "$app/Contents/"
-# Bundle resources belong in Resources, not the directory reserved for nested code.
-if [ -f "$app/Contents/template-icon.pdf" ]; then
-    mv "$app/Contents/template-icon.pdf" "$app/Contents/Resources/"
-fi
-cp packages/config-api/dist/finicky.d.ts "$app/Contents/Resources/finicky.d.ts"
+if [ -f "$app/Contents/template-icon.pdf" ]; then mv "$app/Contents/template-icon.pdf" "$app/Contents/Resources/"; fi
+cp examples/finicky.toml "$app/Contents/Resources/finicky-example.toml"
 revision=source-archive
 if [ -e .git ]; then
-    revision=$(git rev-parse --short=12 HEAD)
-    if ! git diff --quiet HEAD --; then revision="$revision-dirty"; fi
+	revision=$(git rev-parse --short=12 HEAD)
+	if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then revision="$revision-dirty"; fi
 elif [ -f SOURCE_REVISION ]; then
-    revision=$(head -n 1 SOURCE_REVISION)
-    case "$revision" in
-        *[!0-9a-f]*|'') echo 'Invalid SOURCE_REVISION.' >&2; exit 1 ;;
-    esac
+	revision=$(head -n 1 SOURCE_REVISION)
+	case "$revision" in *[!0-9a-f]* | '')
+		echo 'Invalid SOURCE_REVISION.' >&2
+		exit 1
+		;;
+	esac
 fi
 build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-# Empty apiHost keeps automatic upstream update checks disabled for this fork.
-go build -C apps/finicky/src -mod=readonly \
-    -ldflags "-X finicky/version.commitHash=$revision -X finicky/version.buildDate=$build_date -X finicky/version.apiHost=" \
-    -o "$app/Contents/MacOS/Finicky"
+GOARCH="$target_arch" go build -C apps/finicky/src -mod=readonly \
+	-ldflags "-X finicky/version.commitHash=$revision -X finicky/version.buildDate=$build_date" \
+	-o "$app/Contents/MacOS/Finicky"
 codesign --force --sign - --options runtime --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
-
-output="$repo_root/build/local/Finicky.app"
-if [ -e "$output" ] || [ -L "$output" ]; then
-    # Only replace the generated output in this checkout.
-    rm -rf "$output"
-fi
+output="$repo_root/build/local/$app_name"
+if [ -e "$output" ] || [ -L "$output" ]; then rm -rf "$output"; fi
 mv "$app" "$output"
 echo "Built and verified: $output"
-echo 'The installed app and routing configuration were not changed.'
-echo 'Follow LOCAL-INSTALL.md to back up and replace your installed app.'

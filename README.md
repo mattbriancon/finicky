@@ -1,119 +1,98 @@
-# Chrome profile handoff fork
+# Finicky: native URL routing with TOML and CEL
 
-This fork avoids a reproduced four-second Chrome profile launch delay. Build and
-ad-hoc sign it on your own Mac: [local build and installation](LOCAL-INSTALL.md).
-The locally tested baseline is Finicky 4.2.2 on Apple Silicon. See
-[behavior and limitations](CHROME-HANDOFF.md) and [local timing metadata](PASSIVE-TIMING.md).
+Finicky receives macOS browser links, selects a browser/profile, and forwards the
+URL. This fork keeps the fast Chrome profile handoff and replaces the web interface
+and JavaScript config runtime with AppKit and TOML/CEL.
 
-The upstream README follows.
+## Build and install
 
-<div align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/ab66e6cc-25d1-4f5f-9c98-c742ecb2261f">
-  <img alt="Finicky Logo" height="110" src="https://github.com/user-attachments/assets/067d7619-a2be-49dd-8a4f-5e9a46fa632a">
-</picture>
-<br/><br/>
- <strong>Always open the right browser</strong><br>
-    <br/>
+Run `bash scripts/build-local.sh` on macOS with Go 1.23.4+ and Xcode Command Line
+Tools. The build runs Go tests and hidden native UI checks, then signs
+`build/local/Finicky.app`. Node, npm, and WebKit are no longer needed.
 
-</div>
-
-Finicky is a macOS application that allows you to set up rules that decide which browser is opened for every url. With Finicky as your default browser, you can tell it to open Bluesky or Reddit in one browser, and LinkedIn or Google Meet in another.
-
-- Route any URL to your preferred browser with powerful matching rules
-- Automatically edit URLs before opening them (e.g., force HTTPS, remove tracking parameters)
-- Write rules in JavaScript or TypeScript for complete control
-- Create complex routing logic with regular expressions and custom functions
-- Handle multiple browsers and apps with a single configuration
-- Keep your workflow organized by separating work and personal browsing
-
-[![GitHub prerelease](https://badgen.net/github/release/johnste/finicky?color=purple)](https://GitHub.com/johnste/finicky/releases/) ![MIT License](https://badgen.net/github/license/johnste/finicky) ![Finicky v4 release](https://badgen.net/github/milestones/johnste/finicky/6?color=pink)
-
-## Table of Contents
-
-- [Installation](#installation)
-- [Basic configuration](#basic-configuration)
-- [Configuration](#documentation)
-- [Migrating from Finicky 3](#migrating-from-finicky-3)
-
-## Installation
-
-- Download from [releases](https://github.com/johnste/finicky/releases)
-- Or install via homebrew: `brew install --cask finicky`
-- Create a JavaScript or TypeScript configuration file at `~/.finicky.js`.  Have a look at the example configuration below, or in the `example-config` folder.
-- Start Finicky (in Applications, or through Spotlight/Alfred/Raycast) and allow it to be set as the default browser. Starting Finicky manually opens the configuration/troubleshooting window. 
-
-## Basic configuration
-
-Here's a short example configuration that can help you get started
-
-```js
-// ~/.finicky.js
-export default {
-  defaultBrowser: "Google Chrome",
-  rewrite: [
-    {
-      // Redirect all x.com urls to use xcancel.com
-      match: "x.com/*",
-      url: (url) => {
-        url.host = "xcancel.com";
-        return url;
-      },
-    },
-  ],
-  handlers: [
-    {
-      // Open all bsky.app urls in Firefox
-      match: "bsky.app/*",
-      browser: "Firefox",
-    },
-    {
-      // Open google.com and *.google.com urls in Google Chrome
-      match: [
-        "google.com/*", // match google.com urls
-        "*.google.com*", // also match google.com subdomains
-      ],
-      browser: "Google Chrome",
-    },
-  ],
-};
-```
-
-See the [configuration](#configuration) for all the features Finicky supports.
+Follow [LOCAL-INSTALL.md](LOCAL-INSTALL.md) to back up and replace an existing app.
+The build script does not install or launch it. Set Finicky as the default browser
+when macOS asks.
 
 ## Configuration
 
-Finicky has extensive support for matching, rewriting and starting browsers or other application that handle urls. See the wiki for the [full configuration documentation](<https://github.com/johnste/finicky/wiki/Configuration-(v4)>) explaining available, APIs and options as well as detail information on how to match on urls.
+Create `~/.config/finicky/finicky.toml`. See [the example](examples/finicky.toml).
+The app searches, in order:
 
-- The wiki has some good [configuration ideas](https://github.com/johnste/finicky/wiki/Configuration-ideas).
-- Visit [discussions](https://github.com/johnste/finicky/discussions) to discuss supporting specific apps.
+1. `~/.finicky.toml`
+2. `~/.config/finicky.toml`
+3. `~/.config/finicky/finicky.toml`
 
-## Migrating from Finicky 3
+`--config /absolute/path.toml` overrides discovery. JavaScript and TypeScript
+configs are no longer loaded. There is no automatic converter or URL rewrite
+pipeline in this version.
 
-Please see the [wiki page](https://github.com/johnste/finicky/wiki/Migrating-from-Finicky-3) for updating info and migrating your configuration
+Define named `[browsers.NAME]` tables, a `default_browser`, and ordered `[[rules]]`
+with a unique `name`, a CEL `when` expression, and a `browser` target. The first
+matching rule wins. A browser with no profile uses that browser's normal external
+link behavior. Profile names must match an installed Chromium profile.
 
-# Other
+CEL receives these typed inputs:
 
-### Browser extensions
+| Input | Meaning |
+| --- | --- |
+| `url.scheme` | Lowercase scheme without the colon. |
+| `url.host` | Lowercase hostname without the port. |
+| `url.port` | Port string, or empty. |
+| `url.path` | Escaped pathname; `/` for an empty hierarchical path. |
+| `url.query` | Decoded query map; the first value wins for repeated keys. Check membership before reading optional keys. |
+| `url.full` | Original URL, including query and fragment. |
+| `opener.name`, `opener.bundle_id`, `opener.path` | Opening application, or empty strings when unavailable. |
+| `modifiers.shift`, `.option`, `.command`, `.control`, `.caps_lock`, `.fn` | Modifier key state. |
 
-Finicky has browser extensions for Chrome and Firefox. They add an "open with Finicky" on links, and alt-clicking links opens them in Finicky directly.
+CEL predicates must return bool. Unknown TOML fields, unknown URL/opener fields,
+invalid regex literals, missing browser references, and missing profiles reject
+the replacement config. Expressions have execution-cost and input-size limits.
+Expressions cannot access the filesystem or network. Short-link expansion remains
+in Go, before routing; offline explanations skip expansion.
 
-- [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/finicky/)
-- [Chrome Web Store](https://chromewebstore.google.com/detail/finicky/kcnjhpdfmjcbohngnmobipdllkhnpdbk)
+## Status and diagnostics
 
-### Building Finicky from source
+Click the Finicky menu-bar icon for loaded/error status and the rule count.
+**Details** contains the config path, browser profiles, build, and error diagnostics.
+The menu provides **Open Config**, **Reload Config**, **View Logs**, **Copy Details**,
+and **Quit**. Open Config uses TextEdit; View Logs opens the current log in Console.
+There is no status window. Reopening the app opens its menu.
 
-See [Building Finicky from source](https://github.com/johnste/finicky/wiki/Building-Finicky-from-source)
+Errors change the menu-bar icon to an exclamation mark and make it visible even
+when `hide_icon` is enabled. Long diagnostics are bounded in the submenu; Copy
+Details preserves the complete text. Errors opening the config or log also appear
+in the menu.
 
-### Works well with
+The app polls for changes once per second, including atomic edits and symlink
+changes. Invalid edits retain the last valid configuration. A bad startup config
+shows an error in the menu and temporarily sends links to Safari. Errors never
+open windows or pop up the menu automatically.
 
-If you are looking for something that lets you pick the browser to activate in a graphical interface, check out [Browserosaurus](https://browserosaurus.com/) by Will Stone, an open source browser prompter for macOS. It works really well together with Finicky!
+Diagnostics live in `~/Library/Logs/Finicky/Finicky.log`, capped at 2 MiB plus three
+backups. They remain available with `log_requests = false`. URL paths, credentials,
+queries, and launch commands are omitted from diagnostic output. `log_requests`
+enables additional debug detail; it does not enable raw URL logging.
 
-### Questions
+Optional commands are available inside the bundle; no CLI installation is required:
 
-Have any other questions or need help? Please feel free to reach out to me on [Bluesky](https://bsky.app/profile/mejkarsense.se) or post an issue here
+```bash
+/Applications/Finicky.app/Contents/MacOS/Finicky --check-config
+/Applications/Finicky.app/Contents/MacOS/Finicky --explain https://app.ddog-gov.com/
+```
+
+`hide_icon` takes effect at launch; errors override it until resolved.
+`keep_running` defaults to true. Interacting with the menu keeps the app running
+until Quit, including when `keep_running` is false. Automatic
+upstream update checks are disabled; `check_for_updates = true` is rejected.
+
+## Chrome handoff
+
+See [CHROME-HANDOFF.md](CHROME-HANDOFF.md) for the native protocol, verification,
+and fallback behavior, and [PASSIVE-TIMING.md](PASSIVE-TIMING.md) for bounded timing
+metadata. Chrome does not need to restart when replacing Finicky.
 
 ## License
 
-[MIT](https://raw.githubusercontent.com/johnste/finicky/master/LICENSE)
-
-Icon designed by [@uetchy](https://github.com/uetchy)
+[MIT](LICENSE). Based on [johnste/finicky](https://github.com/johnste/finicky) and
+[fisherevans/finicky](https://github.com/fisherevans/finicky). Original icon by @uetchy.

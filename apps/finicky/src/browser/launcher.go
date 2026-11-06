@@ -248,7 +248,7 @@ func parseProfiles(localStatePath string, profile string) (string, bool) {
 		}
 
 		if name == profile {
-			slog.Info("Found profile by name", "name", name, "path", profilePath)
+			slog.Debug("Found profile by name", "name", name, "path", profilePath)
 			return profilePath, true
 		}
 	}
@@ -298,4 +298,10 @@ func formatCommand(path string, args []string) string {
 	}
 
 	return strings.Join(quotedArgs, " ")
+}
+
+// HasProfile checks the same profile resolution used by the launcher.
+func HasProfile(identifier, profile string) bool {
+	_, ok := resolveBrowserProfileArgument(identifier, profile)
+	return ok
 }

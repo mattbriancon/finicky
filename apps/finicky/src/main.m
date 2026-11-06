@@ -4,20 +4,19 @@
 #import <stdlib.h>
 #import <unistd.h>
 
-#import "window/window.h"  // For ShowWindow()
+#import "menu/menu.h"
 
 // Extend BrowseAppDelegate to hold a status item and declare menu action
 @interface BrowseAppDelegate ()
 @property (nonatomic, strong) NSStatusItem *statusItem;
-- (void)showWindowAction:(id)sender;
 @end
 
 @implementation BrowseAppDelegate
 
-- (instancetype)initWithForceOpenWindow:(bool)forceOpenWindow initShow:(bool)showMenuItem keepRunning:(bool)keepRunning {
+- (instancetype)initWithOpenMenu:(bool)openMenuOnLaunch initShow:(bool)showMenuItem keepRunning:(bool)keepRunning {
     self = [super init];
     if (self) {
-        _forceOpenWindow = forceOpenWindow;
+        _openMenuOnLaunch = openMenuOnLaunch;
         _showMenuItem = showMenuItem;
         _keepRunning = keepRunning;
         _receivedURL = false;
@@ -25,29 +24,15 @@
     return self;
 }
 
-// Use bool for openWindow and related logic
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    bool openWindow = self.forceOpenWindow;
-    if (!openWindow) {
-        // Even if we aren't forcing the window to open, we still want to open it if didn't receive a URL
-        openWindow = !self.receivedURL;
-    }
-
-    // Only show menu item if the option is enabled, and we either didn't receive a URL or we are keeping
-    // the application running. We don't want to show the icon if Finicky is just receiving a url to open
-    // and is expected to exit after
-    if (self.showMenuItem && (self.keepRunning || !self.receivedURL)) {
-        [self createStatusItem];
-    }
-
-    QueueWindowDisplay(openWindow);
+    [self createStatusItem];
+    if (!self.receivedURL) MenuOpened();
+    if (self.openMenuOnLaunch) dispatch_async(dispatch_get_main_queue(), ^{ ShowStatusMenu(); });
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
-    if (!flag) {
-        // If there are no visible windows, we should open a new one
-        [self showWindowAction:nil];
-    }
+    MenuOpened();
+    ShowStatusMenu();
     return YES;
 }
 
@@ -65,16 +50,7 @@
     }
 
     self.statusItem.button.toolTip = @"Finicky";
-    NSMenu *menu = [[NSMenu alloc] init];
-    [menu addItemWithTitle:@"Show Window" action:@selector(showWindowAction:) keyEquivalent:@""];
-    [menu addItem:[NSMenuItem separatorItem]];
-    [menu addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
-    self.statusItem.menu = menu;
-}
-
-// Menu action to show the main window
-- (void)showWindowAction:(id)sender {
-    ShowConfigWindow();
+    self.statusItem.menu = CreateStatusMenu(self.statusItem, self.showMenuItem);
 }
 
 - (void)observeForeground:(NSNotification *)notification {
@@ -167,12 +143,12 @@
 
 @end
 
-void RunApp(bool forceOpenWindow, bool showStatusItem, bool keepRunning) {
+void RunApp(bool openMenuOnLaunch, bool showStatusItem, bool keepRunning) {
     @autoreleasepool {
         // Initialize on the main thread directly, not async
         [NSApplication sharedApplication];
 
-        BrowseAppDelegate *app = [[BrowseAppDelegate alloc] initWithForceOpenWindow:forceOpenWindow initShow:showStatusItem keepRunning:keepRunning];
+        BrowseAppDelegate *app = [[BrowseAppDelegate alloc] initWithOpenMenu:openMenuOnLaunch initShow:showStatusItem keepRunning:keepRunning];
         [NSApp setDelegate:app];
 
         [NSApp finishLaunching];

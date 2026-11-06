@@ -1,112 +1,108 @@
+// Package logger keeps bounded diagnostics that Console.app can open directly.
 package logger
 
 import (
-	"bytes"
-	"finicky/util"
-	"finicky/window"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
-	"time"
+	"regexp"
+	"strings"
+	"sync"
 )
 
-var memLog *bytes.Buffer
-var file *os.File
+const MaxBytes = 2 * 1024 * 1024
+const Backups = 3
 
-// windowWriter implements io.Writer to send logs to the window
-type windowWriter struct{}
+var level = new(slog.LevelVar)
+var file *rollingWriter
+var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>"']+`)
 
-func (w *windowWriter) Write(p []byte) (n int, err error) {
-	// Remove trailing newline if present
-	msg := string(p)
-	if len(msg) > 0 && msg[len(msg)-1] == '\n' {
-		msg = msg[:len(msg)-1]
+func Path(home string) string { return filepath.Join(home, "Library/Logs/Finicky/Finicky.log") }
+
+func Setup(home string) error {
+	path := Path(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
 	}
-
-	window.SendMessageToWebView("log", msg)
-	return len(p), nil
-}
-
-// createHandler creates a slog handler with the given writer
-func createHandler(writer io.Writer) slog.Handler {
-	return slog.NewJSONHandler(writer, &slog.HandlerOptions{
-		Level:     slog.LevelDebug,
-		AddSource: false,
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			// Format time as ISO string with microseconds
-			if a.Key == slog.TimeKey {
-				return slog.Attr{
-					Key:   slog.TimeKey,
-					Value: slog.StringValue(a.Value.Time().Format("2006-01-02 15:04:05.000000")),
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	file = &rollingWriter{path: path, file: f}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(io.MultiWriter(os.Stderr, file), &slog.HandlerOptions{
+		Level: level,
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			switch a.Key {
+			case "url", "original", "command":
+				return slog.String(a.Key, "[omitted]")
+			}
+			if a.Value.Kind() == slog.KindAny {
+				if err, ok := a.Value.Any().(error); ok {
+					return slog.String(a.Key, redact(err.Error()))
 				}
+			}
+			if a.Value.Kind() == slog.KindString {
+				return slog.String(a.Key, redact(a.Value.String()))
 			}
 			return a
 		},
-	})
-}
-
-// Setup initializes the logger with basic configuration
-func Setup() {
-	// Start with in-memory logging
-	memLog = &bytes.Buffer{}
-	multiWriter := io.MultiWriter(memLog, os.Stdout, &windowWriter{})
-
-	// Set the default logger
-	slog.SetDefault(slog.New(createHandler(multiWriter)))
-}
-
-// SetupFile configures file logging if enabled
-func SetupFile(shouldLog bool) error {
-	slog.Debug("Setting up file logging", "shouldLog", shouldLog)
-	if shouldLog {
-		slog.Warn("Logging requests to disk. Logs may include sensitive information. Disable this by setting logRequests: false.")
-	}
-
-	if !shouldLog {
-		// FIXME: We should recreate the logger if the file logging options has been changed while the app is running
-		return nil
-	}
-
-	homeDir, err := util.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("failed to get user home directory: %w", err)
-	}
-
-	logDir := filepath.Join(homeDir, "Library", "Logs", "Finicky")
-	err = os.MkdirAll(logDir, 0755) // Create directory if it doesn't exist
-	if err != nil {
-		return fmt.Errorf("failed to create log directory: %v", err)
-	}
-
-	currentTime := time.Now().Format("2006-01-02_15-04-05.000")
-	logFile := filepath.Join(logDir, fmt.Sprintf("Finicky_%s.log", currentTime))
-
-	file, err = os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		return fmt.Errorf("failed to open log file: %v", err)
-	}
-
-	slog.Info("Log file created", "path", logFile)
-
-	// Write buffered logs to file
-	if _, err := file.Write(memLog.Bytes()); err != nil {
-		return fmt.Errorf("failed to write buffered logs: %v", err)
-	}
-
-	// Update writer to include file while preserving window writer
-	multiWriter := io.MultiWriter(file, memLog, os.Stdout, &windowWriter{})
-
-	// Update the default logger
-	slog.SetDefault(slog.New(createHandler(multiWriter)))
+	})))
 	return nil
 }
 
-// Close properly closes the logger and any open file handles
-func Close() {
-	slog.Info("Application closed!")
-	if file != nil {
-		file.Close()
+func SetVerbose(verbose bool) {
+	if verbose {
+		level.Set(slog.LevelDebug)
+	} else {
+		level.Set(slog.LevelInfo)
 	}
+}
+
+func redact(value string) string {
+	return urlPattern.ReplaceAllStringFunc(value, func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return "[URL omitted]"
+		}
+		return u.Scheme + "://" + u.Hostname() + "/[omitted]"
+	})
+}
+
+type rollingWriter struct {
+	mu   sync.Mutex
+	path string
+	file *os.File
+}
+
+func (w *rollingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	info, err := w.file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if info.Size()+int64(len(p)) > MaxBytes {
+		if err := w.file.Close(); err != nil {
+			return 0, err
+		}
+		os.Remove(fmt.Sprintf("%s.%d", w.path, Backups))
+		for i := Backups - 1; i >= 1; i-- {
+			os.Rename(fmt.Sprintf("%s.%d", w.path, i), fmt.Sprintf("%s.%d", w.path, i+1))
+		}
+		os.Rename(w.path, w.path+".1")
+		w.file, err = os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			return 0, err
+		}
+	}
+	// A single pathological diagnostic must not defeat the size bound.
+	original := len(p)
+	if len(p) > MaxBytes {
+		p = append([]byte(strings.TrimSpace(string(p[:MaxBytes-32]))), []byte(" [truncated]\n")...)
+	}
+	_, err = w.file.Write(p)
+	return original, err
 }
