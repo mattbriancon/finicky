@@ -48,28 +48,24 @@ static MenuController *controller;
     [self.menu removeAllItems];
     BOOL failed = statusFailed || actionError.length > 0;
     NSArray<NSString *> *lines = [[self details] componentsSeparatedByString:@"\n"];
-    [self information:lines.firstObject inMenu:self.menu];
-    if (lines.count > 1 && [lines[1] length]) [self information:lines[1] inMenu:self.menu];
-
-    NSMenuItem *details = [[NSMenuItem alloc] initWithTitle:@"Details" action:NULL keyEquivalent:@""];
-    details.submenu = [[NSMenu alloc] initWithTitle:@"Details"];
-    details.submenu.autoenablesItems = NO;
+    NSMenuItem *config = [[NSMenuItem alloc] initWithTitle:@"Config" action:NULL keyEquivalent:@""];
+    config.submenu = [[NSMenu alloc] initWithTitle:@"Config"];
+    config.submenu.autoenablesItems = NO;
     NSUInteger displayed = 0;
     for (NSString *line in lines) {
         if (!line.length) continue;
         if (++displayed > 40) {
-            [self information:@"More details available with Copy Details" inMenu:details.submenu];
+            [self information:@"More details available with Copy" inMenu:config.submenu];
             break;
         }
-        [self information:line inMenu:details.submenu];
+        [self information:line inMenu:config.submenu];
     }
-    [self.menu addItem:details];
-    [self.menu addItem:NSMenuItem.separatorItem];
-    [self action:@"Open Config" selector:@selector(openConfig:) inMenu:self.menu enabled:configPath.length > 0];
-    [self action:@"Reload Config" selector:@selector(reload:) inMenu:self.menu enabled:YES];
+    [config.submenu addItem:NSMenuItem.separatorItem];
+    [self action:@"Open" selector:@selector(openConfig:) inMenu:config.submenu enabled:configPath.length > 0];
+    [self action:@"Reload" selector:@selector(reload:) inMenu:config.submenu enabled:YES];
+    [self action:@"Copy" selector:@selector(copyDetails:) inMenu:config.submenu enabled:YES];
+    [self.menu addItem:config];
     [self action:@"View Logs" selector:@selector(viewLogs:) inMenu:self.menu enabled:diagnosticPath.length > 0];
-    [self action:@"Copy Details" selector:@selector(copyDetails:) inMenu:self.menu enabled:YES];
-    [self.menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
     quit.target = NSApp;
     [self.menu addItem:quit];

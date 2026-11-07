@@ -36,7 +36,7 @@ build/local/Finicky.app/Contents/MacOS/Finicky --explain https://app.ddog-gov.co
 4. Quit Finicky, copy the built app into `/Applications`, and reopen it. Keep it as
    your default browser. Chrome does not need to restart.
 
-Click the menu-bar icon for configuration status and error details. **Open Config**
+Click the menu-bar icon for configuration status and error details. **Config → Open**
 opens the file in TextEdit; **View Logs** opens its diagnostic log in Console. Invalid reloads keep the last
 working config. Errors on startup temporarily fall back to Safari.
 

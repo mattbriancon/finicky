@@ -53,15 +53,16 @@ in Go, before routing; offline explanations skip expansion.
 
 ## Status and diagnostics
 
-Click the Finicky menu-bar icon for loaded/error status and the rule count.
-**Details** contains the config path, browser profiles, build, and error diagnostics.
-The menu provides **Open Config**, **Reload Config**, **View Logs**, **Copy Details**,
-and **Quit**. Open Config uses TextEdit; View Logs opens the current log in Console.
-There is no status window. Reopening the app opens its menu.
+The menu-bar menu contains **Config**, **View Logs**, and **Quit**. The Config
+submenu shows loaded/error status, rule count, config path, browser profiles,
+build, and error diagnostics. Below a separator, **Open**, **Reload**, and **Copy**
+open the config in TextEdit, reload it, and copy the diagnostic details. View Logs
+opens the current log in Console. There is no status window. Reopening the app
+opens its menu.
 
 Errors change the menu-bar icon to an exclamation mark and make it visible even
 when `hide_icon` is enabled. Long diagnostics are bounded in the submenu; Copy
-Details preserves the complete text. Errors opening the config or log also appear
+preserves the complete text. Errors opening the config or log also appear
 in the menu.
 
 The app polls for changes once per second, including atomic edits and symlink

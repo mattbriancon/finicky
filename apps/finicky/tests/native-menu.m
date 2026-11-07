@@ -16,16 +16,24 @@ int main(int argc, const char *argv[]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!controller) CreateStatusMenu(nil,false);
             NSArray *titles = [controller.menu.itemArray valueForKey:@"title"];
-            if (![titles containsObject:@"Loaded configuration"] || ![titles containsObject:@"4 rules"] ||
+            NSMenu *configMenu = [controller.menu itemWithTitle:@"Config"].submenu;
+            if (![titles isEqualToArray:@[@"Config",@"View Logs",@"Quit"]] ||
+                ![configMenu itemWithTitle:@"Loaded configuration"] || ![configMenu itemWithTitle:@"4 rules"] ||
                 ![controller.details containsString:@"/test/finicky.toml"] ||
                 ![controller.details containsString:@"work → Google Chrome"]) {
                 fprintf(stderr,"Menu lost status before/after creation\n"); exit(1);
             }
-            for (NSString *title in @[@"Details",@"Open Config",@"Reload Config",@"View Logs",@"Copy Details",@"Quit"]) {
-                NSMenuItem *item = [controller.menu itemWithTitle:title];
+            NSArray *configTitles = [configMenu.itemArray valueForKey:@"title"];
+            NSUInteger count = configMenu.numberOfItems;
+            if (count < 4 || ![configMenu itemAtIndex:count-4].separatorItem ||
+                ![[configTitles subarrayWithRange:NSMakeRange(count-3,3)] isEqualToArray:@[@"Open",@"Reload",@"Copy"]]) {
+                fprintf(stderr,"Config actions are not below a separator at the bottom\n"); exit(1);
+            }
+            for (NSString *title in @[@"Open",@"Reload",@"Copy"]) {
+                NSMenuItem *item = [configMenu itemWithTitle:title];
                 if (!item || !item.enabled) { fprintf(stderr,"Missing or disabled menu action: %s\n",title.UTF8String); exit(1); }
             }
-            if ([controller.menu itemWithTitle:@"Loaded configuration"].enabled || NSApp.windows.count != 0) {
+            if ([configMenu itemWithTitle:@"Loaded configuration"].enabled || NSApp.windows.count != 0) {
                 fprintf(stderr,"Status is actionable or a window was created\n"); exit(1);
             }
             [controller reload:nil];
@@ -33,27 +41,27 @@ int main(int argc, const char *argv[]) {
             if (reloads != 1 || openings != 1) { fprintf(stderr,"Menu callbacks were not delivered\n"); exit(1); }
             SetStatus("/test/finicky.toml","Finicky needs attention\nRule gov: invalid expression\nStill using last valid configuration","/test/Finicky.log",true);
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (!statusFailed || ![controller.menu itemWithTitle:@"Finicky needs attention"] ||
+                if (!statusFailed || ![[controller.menu itemWithTitle:@"Config"].submenu itemWithTitle:@"Finicky needs attention"] ||
                     ![controller.details containsString:@"Still using last valid configuration"]) {
                     fprintf(stderr,"Configuration error was not exposed in the menu\n"); exit(1);
                 }
                 SetStatus("/test/finicky.toml","Loaded configuration\n5 rules","/test/Finicky.log",false);
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (statusFailed || ![controller.menu itemWithTitle:@"5 rules"] || [controller.details containsString:@"invalid expression"]) {
+                    if (statusFailed || ![[controller.menu itemWithTitle:@"Config"].submenu itemWithTitle:@"5 rules"] || [controller.details containsString:@"invalid expression"]) {
                         fprintf(stderr,"Recovery did not replace the error state\n"); exit(1);
                     }
                     NSError *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoPermissionError
                         userInfo:@{NSLocalizedDescriptionKey:@"Cannot open the log file"}];
                     [controller showError:error];
-                    if (![controller.menu itemWithTitle:@"Finicky needs attention"] || ![controller.details containsString:@"Cannot open the log file"] || NSApp.windows.count != 0) {
+                    if (![[controller.menu itemWithTitle:@"Config"].submenu itemWithTitle:@"Finicky needs attention"] || ![controller.details containsString:@"Cannot open the log file"] || NSApp.windows.count != 0) {
                         fprintf(stderr,"Action error opened a window or disappeared\n"); exit(1);
                     }
                     NSMutableString *longError = [NSMutableString stringWithString:@"Finicky needs attention\n"];
                     for (int i=0;i<100;i++) [longError appendFormat:@"Diagnostic line %d\n",i];
                     SetStatus("/test/finicky.toml",longError.UTF8String,"/test/Finicky.log",true);
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        NSMenu *details = [controller.menu itemWithTitle:@"Details"].submenu;
-                        if (details.numberOfItems > 41 || ![controller.details containsString:@"Diagnostic line 99"] || NSApp.windows.count != 0) {
+                        NSMenu *details = [controller.menu itemWithTitle:@"Config"].submenu;
+                        if (details.numberOfItems > 45 || ![controller.details containsString:@"Diagnostic line 99"] || NSApp.windows.count != 0) {
                             fprintf(stderr,"Long diagnostics overflowed the menu or were lost\n"); exit(1);
                         }
                         printf("PASS: menu-only status, errors, recovery, actions, and complete diagnostics; no windows\n");
