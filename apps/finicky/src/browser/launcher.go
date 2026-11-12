@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"al.essio.dev/pkg/shellescape"
 	"finicky/timing"
 	"finicky/util"
 	"time"
@@ -111,14 +110,11 @@ func LaunchBrowser(config BrowserConfig, dryRun bool, openInBackgroundByDefault 
 
 	cmd := exec.Command("open", openArgs...)
 
-	// Pretty print the command with proper escaping
-	prettyCmd := formatCommand(cmd.Path, cmd.Args)
-
 	if dryRun {
-		slog.Debug("Would run command (dry run)", "command", prettyCmd)
+		slog.Debug("Would run command (dry run)")
 		return nil
 	} else {
-		slog.Debug("Run command", "command", prettyCmd)
+		slog.Debug("Run command")
 	}
 
 	stderr, err := cmd.StderrPipe()
@@ -284,20 +280,6 @@ func parseProfiles(localStatePath string, profile string) (string, bool) {
 	slog.Warn("Could not find profile in browser profiles.", "Expected profile", profile, "Available profiles", strings.Join(profileNames, ", "))
 
 	return "", false
-}
-
-// formatCommand returns a properly shell-escaped string representation of the command
-func formatCommand(path string, args []string) string {
-	if len(args) == 0 {
-		return shellescape.Quote(path)
-	}
-
-	quotedArgs := make([]string, len(args))
-	for i, arg := range args {
-		quotedArgs[i] = shellescape.Quote(arg)
-	}
-
-	return strings.Join(quotedArgs, " ")
 }
 
 // HasProfile checks the same profile resolution used by the launcher.

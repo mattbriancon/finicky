@@ -2,16 +2,11 @@ package util
 
 /*
 #cgo CFLAGS: -x objective-c
-#cgo LDFLAGS: -framework Cocoa -framework CoreServices -framework IOKit
-#include <stdlib.h>
+#cgo LDFLAGS: -framework Cocoa
 #include "info.h"
-// PowerInfo struct and getPowerInfo function for power status
 */
 import "C"
-import (
-	"log/slog"
-	"unsafe"
-)
+import "log/slog"
 
 // GetModifierKeys returns the current state of modifier keys
 func GetModifierKeys() map[string]bool {
@@ -34,46 +29,4 @@ func GetModifierKeys() map[string]bool {
 	}
 	slog.Debug("Modifier keys state", args...)
 	return result
-}
-
-// GetSystemInfo returns system information
-func GetSystemInfo() map[string]string {
-	info := C.getSystemInfo()
-	return map[string]string{
-		"localizedName": C.GoString(info.localizedName),
-		"name":          C.GoString(info.name),
-	}
-}
-
-// GetPowerInfo returns power and battery status information
-func GetPowerInfo() map[string]interface{} {
-	info := C.getPowerInfo()
-
-	percentage := int(info.percentage)
-
-	if percentage == -1 {
-		slog.Debug("Power info", "isCharging", info.isCharging, "isConnected", info.isConnected, "percentage", nil)
-		return map[string]interface{}{
-			"isCharging":  bool(info.isCharging),
-			"isConnected": bool(info.isConnected),
-			"percentage":  nil,
-		}
-	}
-
-	slog.Debug("Power info", "isCharging", info.isCharging, "isConnected", info.isConnected, "percentage", info.percentage)
-	return map[string]interface{}{
-		"isCharging":  bool(info.isCharging),
-		"isConnected": bool(info.isConnected),
-		"percentage":  percentage,
-	}
-}
-
-// IsAppRunning checks if an app with the given identifier (bundle ID or app name) is running
-func IsAppRunning(identifier string) bool {
-	cIdentifier := C.CString(identifier)
-	defer C.free(unsafe.Pointer(cIdentifier))
-
-	isRunning := bool(C.isAppRunning(cIdentifier))
-	slog.Debug("App running info", "identifier", identifier, "isRunning", isRunning)
-	return isRunning
 }

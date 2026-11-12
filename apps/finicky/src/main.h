@@ -6,7 +6,6 @@
 #import <Cocoa/Cocoa.h>
 #endif
 
-#include <syslog.h>
 #include <stdbool.h>
 
 extern void ObserveForeground(char *bundleID);

@@ -113,14 +113,11 @@ func launchStock(config BrowserConfig, dryRun bool, openInBackgroundByDefault bo
 
 	cmd := exec.Command("open", openArgs...)
 
-	// Pretty print the command with proper escaping
-	prettyCmd := formatCommand(cmd.Path, cmd.Args)
-
 	if dryRun {
-		slog.Debug("Would run command (dry run)", "command", prettyCmd)
+		slog.Debug("Would run command (dry run)")
 		return nil
 	} else {
-		slog.Debug("Run command", "command", prettyCmd)
+		slog.Debug("Run command")
 	}
 
 	stderr, err := cmd.StderrPipe()

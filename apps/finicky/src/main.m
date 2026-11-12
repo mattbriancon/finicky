@@ -1,8 +1,5 @@
 #include "main.h"
-#include "util/info.h"
 #import <Cocoa/Cocoa.h>
-#import <stdlib.h>
-#import <unistd.h>
 
 #import "menu/menu.h"
 
@@ -135,10 +132,6 @@
 
     HandleURL((char*)[[url absoluteString] UTF8String], NULL, NULL, NULL, false);
     return true;
-}
-
-- (void)application:(NSApplication *)application didFailToContinueUserActivityWithType:(NSString *)userActivityType error:(NSError *)error {
-    // Handle failure if needed
 }
 
 @end

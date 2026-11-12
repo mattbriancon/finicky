@@ -3,7 +3,6 @@ module finicky
 go 1.23.4
 
 require (
-	al.essio.dev/pkg/shellescape v1.6.0
 	cel.dev/cel-go v0.32.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 )

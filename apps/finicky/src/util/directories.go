@@ -14,12 +14,3 @@ func UserHomeDir() (string, error) {
 	}
 	return dir, nil
 }
-
-// UserCacheDir returns the user's cache directory using NSSearchPathForDirectoriesInDomains
-func UserCacheDir() (string, error) {
-	dir := C.GoString(C.getNSCacheDirectory())
-	if dir == "" {
-		return "", fmt.Errorf("failed to get user cache directory")
-	}
-	return dir, nil
-}

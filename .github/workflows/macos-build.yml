@@ -42,12 +42,8 @@ jobs:
 
       - name: Build for ${{ matrix.display_name }}
         env:
-          API_HOST: ${{ vars.API_HOST || '' }}
           BUILD_TARGET_ARCH: ${{ matrix.architecture }}
         run: |
-          # Create a temporary .env file with the API_HOST variable
-          echo "API_HOST=${{ vars.API_HOST || '' }}" > .env
-
           # Make build script executable and run it
           chmod +x scripts/build.sh
           ./scripts/build.sh
