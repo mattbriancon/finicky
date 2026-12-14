@@ -33,16 +33,22 @@ func TestLaunchArgumentsMatchStock(t *testing.T) {
 		{Name: "Google Chrome", Args: []string{"--new-window", "https://example.com"}},
 		{Name: "Google Chrome", Profile: "MissingProfile"},
 	}
+	resolveProfile := func(_ string, profile string) (string, bool, error) {
+		if profile == "Default" || profile == "Profile 1" {
+			return "--profile-directory=" + profile, true, nil
+		}
+		return "", false, nil
+	}
 	for i, c := range cases {
 		c.URL = "https://example.com/path?token=TEST_SECRET"
-		if err := launchStock(c, false, true); err != nil {
+		if err := launchStock(c, false, true, resolveProfile); err != nil {
 			t.Fatal(err)
 		}
 		want, err := os.ReadFile(capture)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := LaunchBrowser(c, false, true, nil); err != nil {
+		if err := launchBrowser(c, false, true, nil, resolveProfile); err != nil {
 			t.Fatal(err)
 		}
 		got, err := os.ReadFile(capture)
@@ -55,7 +61,7 @@ func TestLaunchArgumentsMatchStock(t *testing.T) {
 	}
 }
 
-func launchStock(config BrowserConfig, dryRun bool, openInBackgroundByDefault bool) error {
+func launchStock(config BrowserConfig, dryRun bool, openInBackgroundByDefault bool, resolveProfile func(string, string) (string, bool, error)) error {
 	if config.AppType == "none" {
 		slog.Info("AppType is 'none', not launching any browser")
 		return nil
@@ -82,7 +88,7 @@ func launchStock(config BrowserConfig, dryRun bool, openInBackgroundByDefault bo
 	}
 
 	// Handle profile and custom args
-	profileArgument, ok := resolveBrowserProfileArgument(config.Name, config.Profile)
+	profileArgument, ok, _ := resolveProfile(config.Name, config.Profile)
 	hasCustomArgs := len(config.Args) > 0
 
 	// Add -n flag if profile is used (required for profile switching)

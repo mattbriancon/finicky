@@ -3,6 +3,7 @@ package browser
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,6 +43,10 @@ type browserInfo struct {
 }
 
 func LaunchBrowser(config BrowserConfig, dryRun bool, openInBackgroundByDefault bool, trace *timing.Trace) error {
+	return launchBrowser(config, dryRun, openInBackgroundByDefault, trace, resolveBrowserProfileArgument)
+}
+
+func launchBrowser(config BrowserConfig, dryRun bool, openInBackgroundByDefault bool, trace *timing.Trace, resolveProfile func(string, string) (string, bool, error)) error {
 	if config.AppType == "none" {
 		slog.Info("AppType is 'none', not launching any browser")
 		return nil
@@ -69,8 +74,11 @@ func LaunchBrowser(config BrowserConfig, dryRun bool, openInBackgroundByDefault 
 
 	// Handle profile and custom args
 	profileStart := time.Now()
-	profileArgument, ok := resolveBrowserProfileArgument(config.Name, config.Profile)
-	trace.Stage("profile_lookup", profileStart, config.Profile != "" && !ok)
+	profileArgument, ok, err := resolveProfile(config.Name, config.Profile)
+	trace.Stage("profile_lookup", profileStart, err != nil || (config.Profile != "" && !ok))
+	if err != nil {
+		return err
+	}
 	hasCustomArgs := len(config.Args) > 0
 	if ok && handoffEligible(config, profileArgument, openInBackground, dryRun) {
 		result := tryChromeHandoff(profileArgument, config.URL, trace)
@@ -162,11 +170,10 @@ func LaunchBrowser(config BrowserConfig, dryRun bool, openInBackgroundByDefault 
 	return nil
 }
 
-func resolveBrowserProfileArgument(identifier string, profile string) (string, bool) {
+func resolveBrowserProfileArgument(identifier string, profile string) (string, bool, error) {
 	var browsersJson []browserInfo
 	if err := json.Unmarshal(browsersJsonData, &browsersJson); err != nil {
-		slog.Info("Error parsing browsers.json", "error", err)
-		return "", false
+		return "", false, fmt.Errorf("cannot load browser metadata: %w", err)
 	}
 
 	// Try to find matching browser by bundle ID
@@ -179,7 +186,7 @@ func resolveBrowserProfileArgument(identifier string, profile string) (string, b
 	}
 
 	if matchedBrowser == nil {
-		return "", false
+		return "", false, nil
 	}
 
 	slog.Debug("Browser found in browsers.json", "identifier", identifier, "type", matchedBrowser.Type)
@@ -189,46 +196,51 @@ func resolveBrowserProfileArgument(identifier string, profile string) (string, b
 		case "Chromium":
 			homeDir, err := util.UserHomeDir()
 			if err != nil {
-				slog.Info("Error getting home directory", "error", err)
-				return "", false
+				return "", false, fmt.Errorf("cannot locate browser profile data: %w", err)
 			}
 
 			localStatePath := filepath.Join(homeDir, "Library/Application Support", matchedBrowser.ConfigDirRelative, "Local State")
-			profilePath, ok := parseProfiles(localStatePath, profile)
+			profilePath, ok, err := parseProfiles(localStatePath, profile)
+			if err != nil {
+				return "", false, profileLookupError(matchedBrowser.AppName, err)
+			}
 			if ok {
-				return "--profile-directory=" + profilePath, true
+				return "--profile-directory=" + profilePath, true, nil
 			}
 		default:
 			slog.Info("Browser is not a Chromium browser, skipping profile detection", "identifier", identifier)
 		}
 	}
 
-	return "", false
+	return "", false, nil
 }
 
-func parseProfiles(localStatePath string, profile string) (string, bool) {
+func profileLookupError(app string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("macOS blocked access to %s profile data.\nAllow Finicky to access %s in:\nSystem Settings > Privacy & Security > Files & Folders\nThen reload the config.\nDetails: %w", app, app, err)
+	}
+	return fmt.Errorf("cannot load %s profile data: %w", app, err)
+}
+
+func parseProfiles(localStatePath string, profile string) (string, bool, error) {
 	data, err := os.ReadFile(localStatePath)
 	if err != nil {
-		slog.Info("Error reading Local State file", "path", localStatePath, "error", err)
-		return "", false
+		return "", false, err
 	}
 
 	var localState map[string]interface{}
 	if err := json.Unmarshal(data, &localState); err != nil {
-		slog.Info("Error parsing Local State JSON", "error", err)
-		return "", false
+		return "", false, fmt.Errorf("invalid Local State JSON: %w", err)
 	}
 
 	profiles, ok := localState["profile"].(map[string]interface{})
 	if !ok {
-		slog.Info("Could not find profile section in Local State")
-		return "", false
+		return "", false, errors.New("Local State is missing the profile section")
 	}
 
 	infoCache, ok := profiles["info_cache"].(map[string]interface{})
 	if !ok {
-		slog.Info("Could not find info_cache in profile section")
-		return "", false
+		return "", false, errors.New("Local State is missing profile.info_cache")
 	}
 
 	// Look for the specified profile
@@ -245,7 +257,7 @@ func parseProfiles(localStatePath string, profile string) (string, bool) {
 
 		if name == profile {
 			slog.Debug("Found profile by name", "name", name, "path", profilePath)
-			return profilePath, true
+			return profilePath, true, nil
 		}
 	}
 
@@ -259,7 +271,7 @@ func parseProfiles(localStatePath string, profile string) (string, bool) {
 					slog.Warn("Found profile using profile path", "path", profilePath, "name", name, "suggestion", "Please use the profile name instead")
 				}
 			}
-			return profilePath, true
+			return profilePath, true, nil
 		}
 	}
 
@@ -279,11 +291,11 @@ func parseProfiles(localStatePath string, profile string) (string, bool) {
 	}
 	slog.Warn("Could not find profile in browser profiles.", "Expected profile", profile, "Available profiles", strings.Join(profileNames, ", "))
 
-	return "", false
+	return "", false, nil
 }
 
 // HasProfile checks the same profile resolution used by the launcher.
-func HasProfile(identifier, profile string) bool {
-	_, ok := resolveBrowserProfileArgument(identifier, profile)
-	return ok
+func HasProfile(identifier, profile string) (bool, error) {
+	_, ok, err := resolveBrowserProfileArgument(identifier, profile)
+	return ok, err
 }

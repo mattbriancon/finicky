@@ -291,7 +291,14 @@ func ReloadConfig() {
 
 func validateProfiles(c *config.Config) error {
 	for name, target := range c.Browsers {
-		if target.Profile != "" && !browser.HasProfile(target.App, target.Profile) {
+		if target.Profile == "" {
+			continue
+		}
+		found, err := browser.HasProfile(target.App, target.Profile)
+		if err != nil {
+			return fmt.Errorf("browser %q:\n%w", name, err)
+		}
+		if !found {
 			return fmt.Errorf("browser %q: profile %q was not found in %s; use its Chrome profile name", name, target.Profile, target.App)
 		}
 	}
