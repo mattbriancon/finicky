@@ -4,6 +4,15 @@ Finicky receives macOS browser links, selects a browser/profile, and forwards th
 URL. This fork keeps the fast Chrome profile handoff and replaces the web interface
 and JavaScript config runtime with AppKit and TOML/CEL.
 
+## Source branch
+
+`main` in [mattbriancon/finicky](https://github.com/mattbriancon/finicky) is the
+maintained branch for this fork. It contains the native menu, TOML/CEL routing,
+and Chrome profile handoff. Build local updates from `main`.
+
+The `upstream` remote tracks johnste/finicky; `fisherevans` tracks the original
+Chrome handoff fork. Their default branches are separate from this fork's `main`.
+
 ## Build and install
 
 Run `bash scripts/build-local.sh` on macOS with Go 1.23.4+ and Xcode Command Line
@@ -61,7 +70,8 @@ opens the current log in Console. There is no status window. Reopening the app
 opens its menu.
 
 Errors change the menu-bar icon to an exclamation mark and make it visible even
-when `hide_icon` is enabled. Long diagnostics are bounded in the submenu; Copy
+when `hide_icon` is enabled. A successful routed open clears a previous link-opening
+error; configuration errors remain until a valid reload. Long diagnostics are bounded in the submenu; Copy
 preserves the complete text. Errors opening the config or log also appear
 in the menu.
 

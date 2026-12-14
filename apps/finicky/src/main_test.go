@@ -57,3 +57,51 @@ browser="work"
 		t.Fatal("routing timing was not recorded")
 	}
 }
+
+func TestOpenResultClearsOnlyRecoveredErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		attention     bool
+		noConfig      bool
+		configErr     error
+		routeErr      error
+		launchErr     error
+		opened        bool
+		wantAttention bool
+	}{
+		{name: "successful open clears previous launch error", attention: true, opened: true},
+		{name: "successful open without previous error stays healthy", opened: true},
+		{name: "successful open preserves rejected configuration warning", attention: true, opened: true, configErr: errors.New("invalid configuration"), wantAttention: true},
+		{name: "successful Safari fallback preserves missing configuration warning", attention: true, noConfig: true, opened: true, configErr: errors.New("configuration missing"), wantAttention: true},
+		{name: "successful default browser fallback preserves routing error", opened: true, routeErr: errors.New("routing failed"), wantAttention: true},
+		{name: "failed open raises warning", opened: true, launchErr: errors.New("Chrome handoff outcome unknown"), wantAttention: true},
+		{name: "another failed open preserves warning", attention: true, opened: true, launchErr: errors.New("Chrome handoff outcome unknown"), wantAttention: true},
+		{name: "dry run or ignored link preserves previous error", attention: true, wantAttention: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Parse([]byte(`default_browser="chrome"
+[browsers.chrome]
+app="Google Chrome"
+`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.noConfig {
+				cfg = nil
+			}
+			store := &config.Store{Active: cfg, LastError: tc.configErr}
+			previous := attentionRequired
+			t.Cleanup(func() { attentionRequired = previous })
+			attentionRequired = tc.attention
+
+			publishOpenResult(store, t.TempDir(), tc.routeErr, tc.launchErr, tc.opened)
+
+			if attentionRequired != tc.wantAttention {
+				t.Fatalf("attentionRequired = %v, want %v", attentionRequired, tc.wantAttention)
+			}
+			if store.LastError != tc.configErr {
+				t.Fatalf("configuration error changed: %v", store.LastError)
+			}
+		})
+	}
+}

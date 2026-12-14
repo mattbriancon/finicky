@@ -119,7 +119,6 @@ func main() {
 				decision, err := evaluateURL(store.Active, info.URL, info.Opener, info.Trace, *dryRun)
 				if err != nil {
 					slog.Error("Routing failed; using default browser", "error", err)
-					statusError(store, home, err)
 					if store.Active != nil {
 						decision.Browser = defaultBrowser(store.Active, info.URL)
 					} else {
@@ -137,10 +136,8 @@ func main() {
 				start := time.Now()
 				launchErr := browser.LaunchBrowser(decision.Browser, *dryRun, info.OpenInBackground, info.Trace)
 				info.Trace.Stage("dispatch_completed", start, launchErr != nil)
-				if launchErr != nil {
-					slog.Error("Could not open link", "error", launchErr)
-					statusError(store, home, launchErr)
-				}
+				opened := !*dryRun && decision.Browser.AppType != "none"
+				publishOpenResult(store, home, err, launchErr, opened)
 				scheduleIdle()
 			case <-ticker.C:
 				if store.Reload(false) {
@@ -165,6 +162,22 @@ func main() {
 	}()
 	// Reading mutable config state is confined to the event loop after RunApp starts.
 	C.RunApp(C.bool(*openMenu), C.bool(!hideIcon), C.bool(initialKeepRunning))
+}
+
+// A successful fallback or dry run must not hide an unresolved error.
+func publishOpenResult(store *config.Store, home string, routeErr, launchErr error, opened bool) {
+	if launchErr != nil {
+		slog.Error("Could not open link", "error", launchErr)
+		statusError(store, home, launchErr)
+	} else if routeErr != nil {
+		statusError(store, home, routeErr)
+	} else if opened && attentionRequired {
+		if store.LastError != nil {
+			statusError(store, home, store.LastError)
+		} else if store.Active != nil {
+			publishConfig(store, home)
+		}
+	}
 }
 
 func publishConfig(store *config.Store, home string) {
