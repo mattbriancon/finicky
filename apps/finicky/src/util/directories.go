@@ -1,14 +1,36 @@
 package util
 
-/*
-#include "info.h"
-*/
-import "C"
-import "fmt"
+import (
+	"fmt"
+	"os"
+	"sync"
+)
 
-// UserHomeDir returns the user's home directory using NSHomeDirectory
+var (
+	homeDirMu       sync.RWMutex
+	homeDirProvider = os.UserHomeDir
+)
+
+func SetHomeDirProvider(provider func() (string, error)) {
+	homeDirMu.Lock()
+	defer homeDirMu.Unlock()
+	if provider == nil {
+		homeDirProvider = os.UserHomeDir
+		return
+	}
+	homeDirProvider = provider
+}
+
+// UserHomeDir returns the user's home directory
 func UserHomeDir() (string, error) {
-	dir := C.GoString(C.getNSHomeDirectory())
+	homeDirMu.RLock()
+	provider := homeDirProvider
+	homeDirMu.RUnlock()
+
+	dir, err := provider()
+	if err != nil {
+		return "", err
+	}
 	if dir == "" {
 		return "", fmt.Errorf("failed to get user home directory")
 	}

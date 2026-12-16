@@ -1,13 +1,5 @@
 package main
 
-/*
-#cgo CFLAGS: -x objective-c
-#cgo LDFLAGS: -framework Cocoa -framework CoreServices
-#include <stdlib.h>
-#include "main.h"
-*/
-import "C"
-
 import (
 	"encoding/base64"
 	"encoding/json"
@@ -24,7 +16,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -37,37 +28,55 @@ type URLInfo struct {
 	OpenInBackground bool
 }
 
+type LaunchConfig struct {
+	ShouldRunApp   bool
+	ExitCode       int
+	OpenMenu       bool
+	ShowStatusItem bool
+	KeepRunning    bool
+}
+
 var metrics *timing.Recorder
 var urlListener = make(chan URLInfo, 64)
 var menuOpened = make(chan struct{}, 1)
 var reloadRequested = make(chan struct{}, 1)
 var attentionRequired bool
 
-func main() {
-	runtime.LockOSThread()
-	custom := flag.String("config", "", "Path to a TOML config")
-	openMenu := flag.Bool("menu", false, "Open the menu-bar menu at launch")
-	dryRun := flag.Bool("dry-run", false, "Do not launch browsers")
-	check := flag.Bool("check-config", false, "Validate the config and exit without starting the app")
-	explain := flag.String("explain", "", "Explain routing for a URL without opening it or resolving short links")
-	flag.Parse()
+// main is required by -buildmode=c-archive; the Swift executable owns process startup.
+func main() {}
+
+func startFinicky(args []string) LaunchConfig {
+	programName := "finicky"
+	var flagArgs []string
+	if len(args) > 0 {
+		programName = args[0]
+		flagArgs = args[1:]
+	}
+	fs := flag.NewFlagSet(programName, flag.ExitOnError)
+	custom := fs.String("config", "", "Path to a TOML config")
+	openMenu := fs.Bool("menu", false, "Open the menu-bar menu at launch")
+	dryRun := fs.Bool("dry-run", false, "Do not launch browsers")
+	check := fs.Bool("check-config", false, "Validate the config and exit without starting the app")
+	explain := fs.String("explain", "", "Explain routing for a URL without opening it or resolving short links")
+	_ = fs.Parse(flagArgs)
+
 	home, err := util.UserHomeDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return LaunchConfig{ExitCode: 1}
 	}
 	store := &config.Store{Home: home, CustomPath: *custom, Validate: validateProfiles}
 	store.Reload(true)
 	if *check || *explain != "" {
 		if store.LastError != nil {
 			fmt.Fprintln(os.Stderr, store.LastError)
-			os.Exit(1)
+			return LaunchConfig{ExitCode: 1}
 		}
 		if *explain != "" {
 			decision, err := store.Active.Route(*explain, config.Opener{}, nil)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
+				return LaunchConfig{ExitCode: 1}
 			}
 			// Explanations identify the decision without echoing authentication URLs.
 			decision.Browser.URL = "[omitted]"
@@ -79,7 +88,7 @@ func main() {
 		} else {
 			fmt.Printf("Valid: %s (%d rules)\n", store.ResolvedPath, len(store.Active.Rules))
 		}
-		return
+		return LaunchConfig{ExitCode: 0}
 	}
 	if err := logger.Setup(home); err != nil {
 		slog.Error("Could not create diagnostic log", "error", err)
@@ -95,28 +104,29 @@ func main() {
 		}
 	}()
 	interactive := false
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	var idle <-chan time.Time
 	keepRunning := func() bool {
 		return interactive || attentionRequired || store.Active == nil || store.Active.Options.KeepRunning
 	}
-	scheduleIdle := func() {
-		if keepRunning() {
-			idle = nil
-		} else {
-			idle = time.After(2 * time.Second)
-		}
-	}
-	scheduleIdle()
 	hideIcon := store.Active != nil && store.Active.Options.HideIcon
 	initialKeepRunning := keepRunning()
+	dryRunEnabled := *dryRun
 	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		var idle <-chan time.Time
+		scheduleIdle := func() {
+			if keepRunning() {
+				idle = nil
+			} else {
+				idle = time.After(2 * time.Second)
+			}
+		}
+		scheduleIdle()
 		for {
 			select {
 			case info := <-urlListener:
 				info.Trace.Stage("queue_wait", info.Trace.Received, false)
-				decision, err := evaluateURL(store.Active, info.URL, info.Opener, info.Trace, *dryRun)
+				decision, err := evaluateURL(store.Active, info.URL, info.Opener, info.Trace, dryRunEnabled)
 				if err != nil {
 					slog.Error("Routing failed; using default browser", "error", err)
 					if store.Active != nil {
@@ -132,11 +142,11 @@ func main() {
 				if decision.Browser.OpenInBackground != nil {
 					background = *decision.Browser.OpenInBackground
 				}
-				info.Trace.Record(timing.Event{Kind: "dispatch_started", Host: timing.Host(decision.Browser.URL), App: decision.Browser.Name, Profile: decision.Browser.Profile, Background: background, DryRun: *dryRun})
+				info.Trace.Record(timing.Event{Kind: "dispatch_started", Host: timing.Host(decision.Browser.URL), App: decision.Browser.Name, Profile: decision.Browser.Profile, Background: background, DryRun: dryRunEnabled})
 				start := time.Now()
-				launchErr := browser.LaunchBrowser(decision.Browser, *dryRun, info.OpenInBackground, info.Trace)
+				launchErr := browser.LaunchBrowser(decision.Browser, dryRunEnabled, info.OpenInBackground, info.Trace)
 				info.Trace.Stage("dispatch_completed", start, launchErr != nil)
-				opened := !*dryRun && decision.Browser.AppType != "none"
+				opened := !dryRunEnabled && decision.Browser.AppType != "none"
 				publishOpenResult(store, home, err, launchErr, opened)
 				scheduleIdle()
 			case <-ticker.C:
@@ -160,8 +170,14 @@ func main() {
 			}
 		}
 	}()
-	// Reading mutable config state is confined to the event loop after RunApp starts.
-	C.RunApp(C.bool(*openMenu), C.bool(!hideIcon), C.bool(initialKeepRunning))
+	// Reading mutable config state is confined to the event loop after startFinicky returns.
+	return LaunchConfig{
+		ShouldRunApp:   true,
+		ExitCode:       0,
+		OpenMenu:       *openMenu,
+		ShowStatusItem: !hideIcon,
+		KeepRunning:    initialKeepRunning,
+	}
 }
 
 // A successful fallback or dry run must not hide an unresolved error.
@@ -254,11 +270,8 @@ func evaluateURL(c *config.Config, raw string, opener config.Opener, trace *timi
 	return decision, err
 }
 
-//export HandleURL
-func HandleURL(raw *C.char, name *C.char, bundleID *C.char, path *C.char, background C.bool) {
+func handleURL(value string, opener config.Opener, background bool) {
 	received := time.Now()
-	opener := config.Opener{Name: C.GoString(name), BundleID: C.GoString(bundleID), Path: C.GoString(path)}
-	value := C.GoString(raw)
 	if strings.HasPrefix(value, "finicky://open/") {
 		decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "finicky://open/"))
 		if err != nil {
@@ -267,22 +280,27 @@ func HandleURL(raw *C.char, name *C.char, bundleID *C.char, path *C.char, backgr
 		}
 		value = string(decoded)
 	}
-	urlListener <- URLInfo{URL: value, Opener: opener, OpenInBackground: bool(background), Trace: metrics.Begin(value, received, opener.BundleID)}
+	var trace *timing.Trace
+	if metrics != nil {
+		trace = metrics.Begin(value, received, opener.BundleID)
+	}
+	urlListener <- URLInfo{URL: value, Opener: opener, OpenInBackground: background, Trace: trace}
 }
 
-//export ObserveForeground
-func ObserveForeground(bundleID *C.char) { metrics.Foreground(C.GoString(bundleID)) }
+func observeForeground(bundleID string) {
+	if metrics != nil {
+		metrics.Foreground(bundleID)
+	}
+}
 
-//export MenuOpened
-func MenuOpened() {
+func notifyMenuOpened() {
 	select {
 	case menuOpened <- struct{}{}:
 	default:
 	}
 }
 
-//export ReloadConfig
-func ReloadConfig() {
+func requestReloadConfig() {
 	select {
 	case reloadRequested <- struct{}{}:
 	default:

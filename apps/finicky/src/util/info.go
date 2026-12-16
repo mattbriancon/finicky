@@ -1,24 +1,49 @@
 package util
 
-/*
-#cgo CFLAGS: -x objective-c
-#cgo LDFLAGS: -framework Cocoa
-#include "info.h"
-*/
-import "C"
-import "log/slog"
+import (
+	"log/slog"
+	"sync"
+)
+
+type ModifierKeys struct {
+	Shift    bool
+	Option   bool
+	Command  bool
+	Control  bool
+	CapsLock bool
+	Fn       bool
+}
+
+var (
+	modifierKeysMu       sync.RWMutex
+	modifierKeysProvider = func() ModifierKeys { return ModifierKeys{} }
+)
+
+func SetModifierKeysProvider(provider func() ModifierKeys) {
+	modifierKeysMu.Lock()
+	defer modifierKeysMu.Unlock()
+	if provider == nil {
+		modifierKeysProvider = func() ModifierKeys { return ModifierKeys{} }
+		return
+	}
+	modifierKeysProvider = provider
+}
 
 // GetModifierKeys returns the current state of modifier keys
 func GetModifierKeys() map[string]bool {
-	keys := C.getModifierKeys()
+	modifierKeysMu.RLock()
+	provider := modifierKeysProvider
+	modifierKeysMu.RUnlock()
+
+	keys := provider()
 	result := map[string]bool{
-		"shift":    bool(keys.shift),
-		"option":   bool(keys.option),
-		"command":  bool(keys.command),
-		"control":  bool(keys.control),
-		"capsLock": bool(keys.capsLock),
-		"fn":       bool(keys.fn),
-		"function": bool(keys.fn),
+		"shift":    keys.Shift,
+		"option":   keys.Option,
+		"command":  keys.Command,
+		"control":  keys.Control,
+		"capsLock": keys.CapsLock,
+		"fn":       keys.Fn,
+		"function": keys.Fn,
 	}
 	args := []any{}
 	for k, v := range result {
