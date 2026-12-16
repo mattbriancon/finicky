@@ -7,7 +7,7 @@ if [ "$(uname -s)" != Darwin ]; then
 	echo 'This build requires macOS.' >&2
 	exit 1
 fi
-for build_tool in go xcrun codesign ditto; do
+for build_tool in go swift xcrun codesign ditto; do
 	command -v "$build_tool" >/dev/null || {
 		echo "Missing dependency: $build_tool" >&2
 		exit 1
@@ -25,11 +25,14 @@ if [ -z "${SDKROOT:-}" ]; then
 fi
 export CGO_ENABLED=1
 export GOOS=darwin
-export CGO_CFLAGS="${CGO_CFLAGS:-} -mmacosx-version-min=12.0"
-export CGO_LDFLAGS="${CGO_LDFLAGS:-} -mmacosx-version-min=12.0"
+export CGO_CFLAGS="${CGO_CFLAGS:-} -mmacosx-version-min=14.0"
+export CGO_LDFLAGS="${CGO_LDFLAGS:-} -mmacosx-version-min=14.0"
 host_arch=$(go env GOHOSTARCH)
 target_arch=${BUILD_TARGET_ARCH:-$host_arch}
-case "$target_arch" in arm64 | amd64) ;; *)
+case "$target_arch" in
+arm64) swift_arch=arm64 ;;
+amd64) swift_arch=x86_64 ;;
+*)
 	echo "Unsupported architecture: $target_arch" >&2
 	exit 1
 	;;
@@ -62,9 +65,35 @@ elif [ -f SOURCE_REVISION ]; then
 	esac
 fi
 build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-GOARCH="$target_arch" go build -C apps/finicky/src -mod=readonly \
+
+go_stage="$build_stage/go"
+mkdir -p "$go_stage"
+GOARCH="$target_arch" go build -C apps/finicky/src -mod=readonly -buildmode=c-archive \
 	-ldflags "-X finicky/version.commitHash=$revision -X finicky/version.buildDate=$build_date" \
-	-o "$app/Contents/MacOS/Finicky"
+	-o "$go_stage/libfinickycore.a" .
+cat >"$go_stage/module.modulemap" <<'EOF'
+module FinickyCore {
+    header "libfinickycore.h"
+    export *
+}
+EOF
+
+swift_stage="$build_stage/swift-build"
+swift build -c release \
+	--package-path "$repo_root/apps/finicky" \
+	--scratch-path "$swift_stage" \
+	--arch "$swift_arch" \
+	-Xswiftc -DFINICKY_WITH_GO \
+	-Xswiftc -I -Xswiftc "$go_stage" \
+	-Xlinker -L -Xlinker "$go_stage" \
+	-Xlinker -lfinickycore
+swift_bin_dir=$(swift build -c release \
+	--package-path "$repo_root/apps/finicky" \
+	--scratch-path "$swift_stage" \
+	--arch "$swift_arch" \
+	--show-bin-path)
+cp "$swift_bin_dir/Finicky" "$app/Contents/MacOS/Finicky"
+
 codesign --force --sign - --options runtime --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 output="$repo_root/build/local/$app_name"
