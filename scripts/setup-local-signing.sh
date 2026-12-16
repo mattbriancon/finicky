@@ -74,6 +74,7 @@ openssl req -x509 -newkey rsa:2048 -nodes \
 
 passphrase=$(openssl rand -hex 24)
 openssl pkcs12 -export \
+	-name "$identity_name" \
 	-inkey "$tmp_dir/key.pem" \
 	-in "$tmp_dir/cert.pem" \
 	-out "$tmp_dir/identity.p12" \
@@ -82,7 +83,8 @@ openssl pkcs12 -export \
 security import "$tmp_dir/identity.p12" \
 	-k "$login_keychain" \
 	-P "$passphrase" \
-	-T /usr/bin/codesign >/dev/null
+	-T /usr/bin/codesign \
+	-T /usr/bin/security >/dev/null
 
 new_hash=$(find_identity_hash || true)
 if [ -z "$new_hash" ]; then
