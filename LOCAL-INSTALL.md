@@ -16,9 +16,24 @@ bash scripts/build-local.sh
 
 The script runs offline `cargo test --manifest-path apps/finicky/core/Cargo.toml` and `swift test --package-path apps/finicky` (Swift Testing), compiles
 the Rust core and generated UniFFI Swift bindings, links and strips the app, and
-ad-hoc signs and verifies it. The result is `build/local/Finicky.app`. No Go
+signs and verifies it. The result is `build/local/Finicky.app`. No Go
 toolchain, Node toolchain, Apple Developer account, or sudo is required. It does
 not replace the installed app or open browser links.
+
+### Stable local code signing
+
+Ad-hoc signatures bind macOS privacy grants (Full Disk Access / Chrome App Data
+needed to read Google Chrome's `Local State`) to the binary's `cdhash`, so
+every rebuild loses those grants. Run the one-time setup script to create a
+self-signed `Finicky Local Signing` certificate in your login keychain:
+
+```bash
+bash scripts/setup-local-signing.sh
+```
+
+`scripts/build-local.sh` automatically signs with `Finicky Local Signing` when
+present (falling back to ad-hoc signing with a warning if absent). Set
+`FINICKY_SIGN_IDENTITY` to override the signing identity (or `-` for ad-hoc).
 
 Set `SDKROOT` explicitly if the selected developer tools and default SDK differ.
 The helper otherwise uses the selected tools' `MacOSX.sdk` alias.
@@ -48,6 +63,7 @@ working config. Errors on startup temporarily fall back to Safari.
 Quit Finicky, restore the backed-up app and the config format that app expects,
 and reopen it. Keep both the previous TypeScript config and app when migrating.
 
-The app is ad-hoc signed rather than notarized. Managed-device policy can still
+Local builds are signed with your local certificate (or ad-hoc if none is
+configured), not notarized. Managed-device policy can still
 block execution. Upstream updates are disabled; rebuild intentionally. See
 [CHROME-HANDOFF.md](CHROME-HANDOFF.md) for Chrome compatibility limitations.

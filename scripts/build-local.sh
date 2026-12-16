@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and ad-hoc sign locally without replacing the installed application.
+# Build and sign locally without replacing the installed application.
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
@@ -14,7 +14,7 @@ fi
 if ! command -v cargo >/dev/null && [ -d "$HOME/.cargo/bin" ]; then
 	export PATH="$HOME/.cargo/bin:$PATH"
 fi
-for build_tool in cargo swift swiftc ar strip xcrun codesign; do
+for build_tool in cargo swift swiftc ar strip xcrun codesign security; do
 	command -v "$build_tool" >/dev/null || {
 		echo "Missing dependency: $build_tool" >&2
 		exit 1
@@ -109,7 +109,29 @@ swift_bin_dir=$(swift build -c release \
 cp "$swift_bin_dir/Finicky" "$app/Contents/MacOS/Finicky"
 strip -x "$app/Contents/MacOS/Finicky"
 
-codesign --force --sign - --options runtime --timestamp=none "$app"
+default_sign_identity='Finicky Local Signing'
+sign_identity=''
+if [ -n "${FINICKY_SIGN_IDENTITY:-}" ]; then
+	sign_identity="$FINICKY_SIGN_IDENTITY"
+else
+	sign_identity=$(security find-identity -p codesigning 2>/dev/null \
+		| awk -v name="\"$default_sign_identity\"" '
+			$2 ~ /^[0-9A-F]{40}$/ && index($0, name) > 0 {
+				q = index($0, "\"")
+				if (q > 0 && substr($0, q, length(name)) == name) {
+					print $2
+					exit
+				}
+			}
+		' || true)
+fi
+
+if [ -z "$sign_identity" ]; then
+	echo "Warning: signing identity \"$default_sign_identity\" not found; falling back to ad-hoc signing (run bash scripts/setup-local-signing.sh so macOS privacy grants survive rebuilds)." >&2
+	sign_identity='-'
+fi
+
+codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 output="$repo_root/build/local/$app_name"
 if [ -e "$output" ] || [ -L "$output" ]; then rm -rf "$output"; fi
