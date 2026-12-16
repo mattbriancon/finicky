@@ -124,6 +124,30 @@ pub fn launch_browser_with_resolver<F>(
 where
     F: FnOnce(&str, &str) -> Result<Option<String>, String>,
 {
+    launch_browser_with_hooks(
+        config,
+        dry_run,
+        open_in_background_by_default,
+        home,
+        trace,
+        resolve_profile,
+        run_open_command,
+    )
+}
+
+fn launch_browser_with_hooks<F, R>(
+    config: &BrowserConfig,
+    dry_run: bool,
+    open_in_background_by_default: bool,
+    home: Option<&str>,
+    trace: Option<&Trace>,
+    resolve_profile: F,
+    run_open: R,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, &str) -> Result<Option<String>, String>,
+    R: FnOnce(&[String], Option<&Trace>) -> Result<(), String>,
+{
     if config.app_type == "none" {
         logger::info("AppType is 'none', not launching any browser", &[]);
         return Ok(());
@@ -178,9 +202,13 @@ where
     }
     logger::debug("Run command", &[]);
 
+    run_open(&open_args, trace)
+}
+
+fn run_open_command(open_args: &[String], trace: Option<&Trace>) -> Result<(), String> {
     let command_start = Instant::now();
     let child = match Command::new("open")
-        .args(&open_args)
+        .args(open_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -748,6 +776,90 @@ mod tests {
             let got = build_open_args(&tc.config, true, prof_arg.as_deref());
             let want: Vec<String> = tc.want.iter().map(|s| (*s).to_string()).collect();
             assert_eq!(got, want, "case {i} arguments changed");
+        }
+    }
+
+    #[test]
+    fn test_launch_browser_returns_profile_read_errors_without_opening_an_unspecified_profile() {
+        struct Case {
+            name: &'static str,
+            errno: i32,
+        }
+        let cases = [
+            Case {
+                name: "macOS privacy denial (EPERM)",
+                errno: libc::EPERM,
+            },
+            Case {
+                name: "filesystem access denial (EACCES)",
+                errno: libc::EACCES,
+            },
+        ];
+
+        let cfg = BrowserConfig {
+            name: "Google Chrome".to_string(),
+            profile: "Work".to_string(),
+            url: "https://example.com/".to_string(),
+            ..Default::default()
+        };
+
+        for tc in cases {
+            let underlying = io::Error::from_raw_os_error(tc.errno);
+            let underlying_text = underlying.to_string();
+            let lookup_err =
+                profile_lookup_error("Google Chrome", ProfileError::from_io(underlying)).message;
+
+            let mut launched = false;
+            let err = launch_browser_with_hooks(
+                &cfg,
+                false,
+                false,
+                None,
+                None,
+                |app, profile| {
+                    assert_eq!(
+                        (app, profile),
+                        ("Google Chrome", "Work"),
+                        "case {}: unexpected lookup args",
+                        tc.name
+                    );
+                    Err(lookup_err.clone())
+                },
+                |_args, _trace| {
+                    launched = true;
+                    Ok(())
+                },
+            )
+            .expect_err(&format!(
+                "case {}: expected profile read error to propagate",
+                tc.name
+            ));
+
+            assert!(
+                !launched,
+                "case {}: browser was launched despite profile lookup failure",
+                tc.name
+            );
+            assert!(
+                err.contains(&underlying_text),
+                "case {}: launch error {err:?} did not preserve OS denial {underlying_text:?}",
+                tc.name
+            );
+            assert!(
+                err.contains("macOS blocked access to Google Chrome profile data"),
+                "case {}: launch error {err:?} did not explain the blocked access",
+                tc.name
+            );
+
+            let resolver_err =
+                launch_browser_with_resolver(&cfg, false, false, None, None, |_, _| {
+                    Err(lookup_err.clone())
+                })
+                .expect_err(&format!(
+                    "case {}: launch_browser_with_resolver must propagate profile read error",
+                    tc.name
+                ));
+            assert_eq!(resolver_err, err, "case {}: seam mismatch", tc.name);
         }
     }
 }
