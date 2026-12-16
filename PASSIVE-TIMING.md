@@ -41,7 +41,7 @@ Rotation can split a request across retained history. Do not treat incomplete da
 Use `bash scripts/build-local.sh` to build and ad-hoc sign without modifying the installed app.
 See LOCAL-INSTALL.md for prerequisites and installation.
 
-Run `cargo test --manifest-path apps/finicky/core/Cargo.toml` for offline routing, browser-launch, and concurrent recorder checks.
+From the repo root, run `cargo test --manifest-path apps/finicky/core/Cargo.toml` for offline routing, browser-launch, and concurrent recorder checks.
 Routing tests use synthetic TOML configurations and CEL predicates without opening URLs.
 Browser argument tests compare generated `open` arguments against the v4.2.2 launcher.
 Keep the reference launcher's argument construction unchanged when editing instrumentation.

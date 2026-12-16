@@ -14,7 +14,7 @@ checkout:
 bash scripts/build-local.sh
 ```
 
-The script runs offline `cargo test` and `swift test` (Swift Testing), compiles
+The script runs offline `cargo test --manifest-path apps/finicky/core/Cargo.toml` and `swift test --package-path apps/finicky` (Swift Testing), compiles
 the Rust core and generated UniFFI Swift bindings, links and strips the app, and
 ad-hoc signs and verifies it. The result is `build/local/Finicky.app`. No Go
 toolchain, Node toolchain, Apple Developer account, or sudo is required. It does

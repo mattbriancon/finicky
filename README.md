@@ -17,7 +17,7 @@ Chrome handoff fork. Their default branches are separate from this fork's `main`
 
 Run `bash scripts/build-local.sh` on Apple Silicon running macOS 27 or later with
 stable Rust (Cargo) and Swift via the Xcode Command Line Tools (no full Xcode
-installation required). The build runs `cargo test` and `swift test` (Swift Testing),
+installation required). The build runs `cargo test --manifest-path apps/finicky/core/Cargo.toml` and `swift test --package-path apps/finicky` (Swift Testing),
 generates UniFFI Swift bindings, and signs `build/local/Finicky.app`. Go, Node,
 npm, and WebKit are no longer needed.
 

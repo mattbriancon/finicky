@@ -31,8 +31,6 @@ if [ -z "${SDKROOT:-}" ]; then
 	done
 fi
 export MACOSX_DEPLOYMENT_TARGET=27.0
-export CC="${CC:-/usr/bin/cc}"
-export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="${CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER:-/usr/bin/cc}"
 
 echo 'Running offline tests; no browser is opened...'
 cargo test --manifest-path "$repo_root/apps/finicky/core/Cargo.toml"
