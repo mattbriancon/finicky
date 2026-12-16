@@ -1,19 +1,20 @@
 # Build and install locally
 
-This fork uses a native AppKit menu-bar interface and TOML/CEL routing. It preserves the
+This fork uses a native SwiftUI menu-bar interface (macOS 14+) and TOML/CEL routing. It preserves the
 Chrome profile handoff. The local validation covers Apple Silicon; Intel binaries
 can be built with `BUILD_TARGET_ARCH=amd64`, but are not validated on this machine.
 
 ## Build
 
-Install Xcode Command Line Tools and Go 1.23.4 or newer. From the checkout:
+Requires macOS 14 or later, Go 1.23.4 or newer, and Swift via the Xcode Command
+Line Tools (no full Xcode installation required). From the checkout:
 
 ```bash
 bash scripts/build-local.sh
 ```
 
-The script downloads the pinned Go dependencies, runs offline tests and hidden
-AppKit tests, builds the app, and ad-hoc signs and verifies it. The result is
+The script downloads the pinned Go dependencies, runs offline Go tests and
+`swift test` (Swift Testing), builds the app, and ad-hoc signs and verifies it. The result is
 `build/local/Finicky.app`. No Node toolchain, Apple Developer account, or sudo is
 required. It does not replace the installed app or open browser links.
 

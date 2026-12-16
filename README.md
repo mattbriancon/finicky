@@ -2,7 +2,7 @@
 
 Finicky receives macOS browser links, selects a browser/profile, and forwards the
 URL. This fork keeps the fast Chrome profile handoff and replaces the web interface
-and JavaScript config runtime with AppKit and TOML/CEL.
+and JavaScript config runtime with a native SwiftUI menu bar and TOML/CEL.
 
 ## Source branch
 
@@ -15,9 +15,10 @@ Chrome handoff fork. Their default branches are separate from this fork's `main`
 
 ## Build and install
 
-Run `bash scripts/build-local.sh` on macOS with Go 1.23.4+ and Xcode Command Line
-Tools. The build runs Go tests and hidden native UI checks, then signs
-`build/local/Finicky.app`. Node, npm, and WebKit are no longer needed.
+Run `bash scripts/build-local.sh` on macOS 14 or later with Go 1.23.4+ and Swift
+via the Xcode Command Line Tools (no full Xcode installation required). The build
+runs Go tests and `swift test` (Swift Testing), then signs `build/local/Finicky.app`.
+Node, npm, and WebKit are no longer needed.
 
 Follow [LOCAL-INSTALL.md](LOCAL-INSTALL.md) to back up and replace an existing app.
 The build script does not install or launch it. Set Finicky as the default browser
