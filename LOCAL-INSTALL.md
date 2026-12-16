@@ -32,8 +32,12 @@ bash scripts/setup-local-signing.sh
 ```
 
 `scripts/build-local.sh` automatically signs with `Finicky Local Signing` when
-present (falling back to ad-hoc signing with a warning if absent). Set
-`FINICKY_SIGN_IDENTITY` to override the signing identity (or `-` for ad-hoc).
+present (falling back to ad-hoc signing with a warning if absent). The first
+build signed with this certificate is a new code identity, so macOS privacy
+grants need to be re-granted once after switching from ad-hoc signing. Set
+`FINICKY_SIGN_IDENTITY` to override the signing identity (`setup-local-signing.sh`
+takes a certificate name/CN; `build-local.sh` accepts any `codesign` specifier,
+including a name, SHA-1 hash, or `-` for ad-hoc).
 
 Set `SDKROOT` explicitly if the selected developer tools and default SDK differ.
 The helper otherwise uses the selected tools' `MacOSX.sdk` alias.

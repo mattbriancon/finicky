@@ -16,11 +16,15 @@ done
 
 identity_name="${FINICKY_SIGN_IDENTITY:-Finicky Local Signing}"
 case "$identity_name" in
-	'' | *'"'* | *$'\n'*)
+	'' | '-' | *'"'* | *'\'* | *'$'* | *$'\n'*)
 		echo "Invalid signing identity name: $identity_name" >&2
 		exit 1
 		;;
 esac
+if [[ "$identity_name" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+	echo "FINICKY_SIGN_IDENTITY must be a certificate name (CN), not a 40-hex SHA-1 hash: $identity_name" >&2
+	exit 1
+fi
 
 login_keychain=$(security default-keychain -d user | tr -d ' "')
 if [ -z "$login_keychain" ] || [ ! -f "$login_keychain" ]; then
@@ -83,8 +87,7 @@ openssl pkcs12 -export \
 security import "$tmp_dir/identity.p12" \
 	-k "$login_keychain" \
 	-P "$passphrase" \
-	-T /usr/bin/codesign \
-	-T /usr/bin/security >/dev/null
+	-T /usr/bin/codesign >/dev/null
 
 new_hash=$(find_identity_hash || true)
 if [ -z "$new_hash" ]; then
