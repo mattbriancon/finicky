@@ -46,7 +46,7 @@
       </dict>
     </array>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>27.0</string>
     <key>CFBundleDocumentTypes</key>
     <array>
       <dict>
