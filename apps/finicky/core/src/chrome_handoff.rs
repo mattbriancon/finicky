@@ -6,8 +6,9 @@ use crate::timing::{self, Event, Trace};
 use std::fs::{self, Metadata};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::os::unix::io::AsRawFd;
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -278,7 +279,7 @@ where
     }
 
     let deadline = Instant::now() + timeout;
-    let mut conn = match UnixStream::connect(&target) {
+    let mut conn = match connect_unix_with_deadline(&target, deadline) {
         Ok(c) => c,
         Err(_) => return HandoffResult::not_sent("connect_failed"),
     };
@@ -360,6 +361,122 @@ where
             reason: "unexpected_reply",
         },
     }
+}
+
+fn connect_unix_with_deadline(path: &Path, deadline: Instant) -> io::Result<UnixStream> {
+    if deadline.saturating_duration_since(Instant::now()).is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "connect deadline expired",
+        ));
+    }
+
+    let path_bytes = path.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if path_bytes.is_empty() || path_bytes.len() >= addr.sun_path.len() || path_bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid unix socket path",
+        ));
+    }
+
+    let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + path_bytes.len() + 1)
+        as libc::socklen_t;
+    addr.sun_len = addr_len as u8;
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, &src) in addr.sun_path.iter_mut().zip(path_bytes.iter()) {
+        *dst = src as libc::c_char;
+    }
+
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Wrap immediately so every error path closes the file descriptor.
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let nosigpipe: libc::c_int = 1;
+    let _ = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_NOSIGPIPE,
+            (&raw const nosigpipe).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    stream.set_nonblocking(true)?;
+
+    loop {
+        let rc = unsafe { libc::connect(fd, (&raw const addr).cast::<libc::sockaddr>(), addr_len) };
+        if rc == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EAGAIN) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "connect timed out"));
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(5)));
+                continue;
+            }
+            Some(libc::EINPROGRESS) => {
+                loop {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "connect timed out"));
+                    }
+                    let timeout_ms =
+                        remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+                    let mut pfd = libc::pollfd {
+                        fd,
+                        events: libc::POLLOUT,
+                        revents: 0,
+                    };
+                    let poll_rc = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+                    if poll_rc < 0 {
+                        let poll_err = io::Error::last_os_error();
+                        if poll_err.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err(poll_err);
+                    }
+                    if poll_rc == 0 {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "connect timed out"));
+                    }
+                    let mut so_err: libc::c_int = 0;
+                    let mut so_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+                    if unsafe {
+                        libc::getsockopt(
+                            fd,
+                            libc::SOL_SOCKET,
+                            libc::SO_ERROR,
+                            (&raw mut so_err).cast(),
+                            &raw mut so_len,
+                        )
+                    } < 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if so_err != 0 {
+                        return Err(io::Error::from_raw_os_error(so_err));
+                    }
+                    break;
+                }
+                break;
+            }
+            _ => return Err(err),
+        }
+    }
+
+    stream.set_nonblocking(false)?;
+    Ok(stream)
 }
 
 #[cfg(test)]
@@ -717,6 +834,50 @@ mod tests {
             false,
             Some("0")
         ));
+    }
+
+    #[test]
+    fn test_chrome_handoff_connect_timeout_allows_fallback() {
+        // Case 1: an exhausted handoff budget aborts before connecting and allows fallback.
+        let mock = MockChrome::new();
+        let res = send_chrome_handoff(
+            &mock.root,
+            "Default",
+            "https://example.com",
+            Duration::ZERO,
+            allow_mock_chrome,
+        );
+        assert_eq!(res.status, "not_sent");
+        assert_eq!(res.reason, "connect_failed");
+        assert!(res.may_fallback());
+
+        // Case 2: a listening socket with a full backlog (no accept) bounds connect within budget.
+        let mock_full = MockChrome::new();
+        let target = mock_full.parent.join("SingletonSocket");
+        let mut fillers = Vec::new();
+        for _ in 0..256 {
+            match connect_unix_with_deadline(&target, Instant::now() + Duration::from_millis(5)) {
+                Ok(s) => fillers.push(s),
+                Err(_) => break,
+            }
+        }
+        let start = Instant::now();
+        let res = send_chrome_handoff(
+            &mock_full.root,
+            "Default",
+            "https://example.com",
+            Duration::from_millis(40),
+            allow_mock_chrome,
+        );
+        let elapsed = start.elapsed();
+        assert_eq!(res.status, "not_sent", "got {res:?}");
+        assert_eq!(res.reason, "connect_failed", "got {res:?}");
+        assert!(res.may_fallback());
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "connect exceeded handoff budget: {elapsed:?}"
+        );
+        drop(fillers);
     }
 
     #[test]
