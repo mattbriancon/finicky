@@ -15,10 +15,11 @@ Chrome handoff fork. Their default branches are separate from this fork's `main`
 
 ## Build and install
 
-Run `bash scripts/build-local.sh` on macOS 14 or later with Go 1.23.4+ and Swift
-via the Xcode Command Line Tools (no full Xcode installation required). The build
-runs Go tests and `swift test` (Swift Testing), then signs `build/local/Finicky.app`.
-Node, npm, and WebKit are no longer needed.
+Run `bash scripts/build-local.sh` on Apple Silicon running macOS 27 or later with
+stable Rust (Cargo) and Swift via the Xcode Command Line Tools (no full Xcode
+installation required). The build runs `cargo test` and `swift test` (Swift Testing),
+generates UniFFI Swift bindings, and signs `build/local/Finicky.app`. Go, Node,
+npm, and WebKit are no longer needed.
 
 Follow [LOCAL-INSTALL.md](LOCAL-INSTALL.md) to back up and replace an existing app.
 The build script does not install or launch it. Set Finicky as the default browser
@@ -58,8 +59,8 @@ CEL receives these typed inputs:
 CEL predicates must return bool. Unknown TOML fields, unknown URL/opener fields,
 invalid regex literals, missing browser references, and missing profiles reject
 the replacement config. Expressions have execution-cost and input-size limits.
-Expressions cannot access the filesystem or network. Short-link expansion remains
-in Go, before routing; offline explanations skip expansion.
+Expressions cannot access the filesystem or network. Short-link expansion runs in the
+Rust core before routing; offline explanations skip expansion.
 
 ## Status and diagnostics
 

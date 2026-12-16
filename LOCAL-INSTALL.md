@@ -1,22 +1,24 @@
 # Build and install locally
 
-This fork uses a native SwiftUI menu-bar interface (macOS 14+) and TOML/CEL routing. It preserves the
-Chrome profile handoff. The local validation covers Apple Silicon; Intel binaries
-can be built with `BUILD_TARGET_ARCH=amd64`, but are not validated on this machine.
+This fork uses a Rust core (via UniFFI) with a native SwiftUI menu-bar shell for
+Apple Silicon on macOS 27+ and TOML/CEL routing. It preserves the Chrome profile
+handoff.
 
 ## Build
 
-Requires macOS 14 or later, Go 1.23.4 or newer, and Swift via the Xcode Command
-Line Tools (no full Xcode installation required). From the checkout:
+Requires Apple Silicon running macOS 27 or later, stable Rust (Cargo), and Swift
+via the Xcode Command Line Tools (no full Xcode installation required). From the
+checkout:
 
 ```bash
 bash scripts/build-local.sh
 ```
 
-The script downloads the pinned Go dependencies, runs offline Go tests and
-`swift test` (Swift Testing), builds the app, and ad-hoc signs and verifies it. The result is
-`build/local/Finicky.app`. No Node toolchain, Apple Developer account, or sudo is
-required. It does not replace the installed app or open browser links.
+The script runs offline `cargo test` and `swift test` (Swift Testing), compiles
+the Rust core and generated UniFFI Swift bindings, links and strips the app, and
+ad-hoc signs and verifies it. The result is `build/local/Finicky.app`. No Go
+toolchain, Node toolchain, Apple Developer account, or sudo is required. It does
+not replace the installed app or open browser links.
 
 Set `SDKROOT` explicitly if the selected developer tools and default SDK differ.
 The helper otherwise uses the selected tools' `MacOSX.sdk` alias.

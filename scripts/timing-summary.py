@@ -98,7 +98,7 @@ def summarize(directory, slow_ms=1000, limit=20):
                 idle_intervals={key: stats(values) for key, values in idle_groups.items()},
                 slow_events=sorted([row for row in live if row['total_ms'] >= slow_ms], key=lambda r: r['total_ms'], reverse=True)[:limit],
                 recent_events=live[-limit:], incomplete_events=incomplete[-limit:],
-                limitations='Timings start at the Go URL handler. Chrome acknowledgement means command acceptance, not page readiness. Foreground events are correlations, not proof of the correct tab or page readiness. Overlapping requests can share a foreground event. Missing events can mean queue overflow, disk failure, rotation, or abrupt exit. The idle interval resets on restart.')
+                limitations='Timings start at the Rust URL handler. Chrome acknowledgement means command acceptance, not page readiness. Foreground events are correlations, not proof of the correct tab or page readiness. Overlapping requests can share a foreground event. Missing events can mean queue overflow, disk failure, rotation, or abrupt exit. The idle interval resets on restart.')
 
 
 def main():

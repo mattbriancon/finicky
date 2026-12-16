@@ -38,8 +38,8 @@ identify the app only; they do not establish which profile or tab became visible
 
 ## Offline validation
 
-`go test -C apps/finicky/src -race ./...` uses temporary mock Unix sockets and stub
-launch commands. It does not operate a browser. The route comparison uses a synthetic configuration. The stock argument
+`cargo test --manifest-path apps/finicky/core/Cargo.toml` uses temporary mock Unix
+sockets and pure open-argument checks. It does not operate a browser. The route comparison uses a synthetic configuration. The stock argument
 comparison explicitly disables the live handoff.
 
 Live browser tests require the user’s confirmation. Verify page arrival,

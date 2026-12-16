@@ -1,5 +1,8 @@
 #!/bin/bash
-# Download the Go modules pinned in go.mod/go.sum. No Node toolchain is needed.
+# Fetch the Rust crates pinned in Cargo.lock. No Go or Node toolchain is needed.
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-go -C "$repo_root/apps/finicky/src" mod download
+if ! command -v cargo >/dev/null && [ -d "$HOME/.cargo/bin" ]; then
+	export PATH="$HOME/.cargo/bin:$PATH"
+fi
+cargo fetch --manifest-path "$repo_root/apps/finicky/core/Cargo.toml"

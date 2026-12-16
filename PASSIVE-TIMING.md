@@ -26,7 +26,7 @@ Foreground events have no request ID because overlapping requests prevent causal
 The summary correlates matching apps by time; it cannot identify the correct Chrome profile, tab, or page readiness.
 An already foreground browser may emit no activation event. Background opens need not activate a browser.
 A busy main run loop can delay delivery of macOS notifications.
-Time before the Go URL handler, including the original click and app startup before URL delivery, is outside these timings.
+Time before the Rust URL handler, including the original click and app startup before URL delivery, is outside these timings.
 The idle interval resets on process restart.
 
 ## Read the metrics
@@ -41,10 +41,9 @@ Rotation can split a request across retained history. Do not treat incomplete da
 Use `bash scripts/build-local.sh` to build and ad-hoc sign without modifying the installed app.
 See LOCAL-INSTALL.md for prerequisites and installation.
 
-Run `go test -C apps/finicky/src ./...` for offline routing and browser-launch checks.
-Run `go test -C apps/finicky/src -race ./timing` for concurrent recorder validation.
+Run `cargo test --manifest-path apps/finicky/core/Cargo.toml` for offline routing, browser-launch, and concurrent recorder checks.
 Routing tests use synthetic TOML configurations and CEL predicates without opening URLs.
-Browser argument tests replace `open` with a local stub and compare against the v4.2.2 launcher.
+Browser argument tests compare generated `open` arguments against the v4.2.2 launcher.
 Keep the reference launcher's argument construction unchanged when editing instrumentation.
 
 The local app must be signed after the build. An ad-hoc signature verifies local integrity but cannot preserve the upstream developer identity or notarization.

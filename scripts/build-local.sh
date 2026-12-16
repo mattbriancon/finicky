@@ -7,7 +7,14 @@ if [ "$(uname -s)" != Darwin ]; then
 	echo 'This build requires macOS.' >&2
 	exit 1
 fi
-for build_tool in go swift xcrun codesign ditto; do
+if [ "$(uname -m)" != arm64 ]; then
+	echo 'This build requires Apple Silicon (arm64).' >&2
+	exit 1
+fi
+if ! command -v cargo >/dev/null && [ -d "$HOME/.cargo/bin" ]; then
+	export PATH="$HOME/.cargo/bin:$PATH"
+fi
+for build_tool in cargo swift swiftc ar strip xcrun codesign; do
 	command -v "$build_tool" >/dev/null || {
 		echo "Missing dependency: $build_tool" >&2
 		exit 1
@@ -23,30 +30,18 @@ if [ -z "${SDKROOT:-}" ]; then
 		fi
 	done
 fi
-export CGO_ENABLED=1
-export GOOS=darwin
-export CGO_CFLAGS="${CGO_CFLAGS:-} -mmacosx-version-min=14.0"
-export CGO_LDFLAGS="${CGO_LDFLAGS:-} -mmacosx-version-min=14.0"
-host_arch=$(go env GOHOSTARCH)
-target_arch=${BUILD_TARGET_ARCH:-$host_arch}
-case "$target_arch" in
-arm64) swift_arch=arm64 ;;
-amd64) swift_arch=x86_64 ;;
-*)
-	echo "Unsupported architecture: $target_arch" >&2
-	exit 1
-	;;
-esac
+export MACOSX_DEPLOYMENT_TARGET=27.0
+export CC="${CC:-/usr/bin/cc}"
+export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="${CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER:-/usr/bin/cc}"
 
 echo 'Running offline tests; no browser is opened...'
-GOARCH="$host_arch" go test -C apps/finicky/src -mod=readonly ./...
+cargo test --manifest-path "$repo_root/apps/finicky/core/Cargo.toml"
 bash scripts/test-native-ui.sh
 
 mkdir -p build/local
 build_stage=$(mktemp -d "$repo_root/build/local/.build.XXXXXX")
 trap 'rm -rf "$build_stage"' EXIT
 app_name=Finicky.app
-if [ -n "${BUILD_TARGET_ARCH:-}" ]; then app_name="Finicky-$target_arch.app"; fi
 app="$build_stage/$app_name"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -R apps/finicky/assets/. "$app/Contents/"
@@ -66,33 +61,55 @@ elif [ -f SOURCE_REVISION ]; then
 fi
 build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 
-go_stage="$build_stage/go"
-mkdir -p "$go_stage"
-GOARCH="$target_arch" go build -C apps/finicky/src -mod=readonly -buildmode=c-archive \
-	-ldflags "-X finicky/version.commitHash=$revision -X finicky/version.buildDate=$build_date" \
-	-o "$go_stage/libfinickycore.a" .
-cat >"$go_stage/module.modulemap" <<'EOF'
-module FinickyCore {
-    header "libfinickycore.h"
-    export *
-}
-EOF
+export FINICKY_REVISION="$revision"
+export FINICKY_BUILD_DATE="$build_date"
+cargo build --manifest-path "$repo_root/apps/finicky/core/Cargo.toml" --release --lib
+cargo build --manifest-path "$repo_root/apps/finicky/core/Cargo.toml" --bin uniffi-bindgen --features cli
+
+uniffi_stage="$build_stage/uniffi"
+mkdir -p "$uniffi_stage"
+(
+	cd "$repo_root/apps/finicky/core"
+	./target/debug/uniffi-bindgen generate \
+		--library target/release/libfinicky_core.dylib \
+		--language swift \
+		--out-dir "$uniffi_stage"
+)
+mv "$uniffi_stage/FinickyCoreFFI.modulemap" "$uniffi_stage/module.modulemap"
+
+swiftc_args=(
+	-O
+	-parse-as-library
+	-module-name FinickyCore
+	-target arm64-apple-macosx27.0
+	-I "$uniffi_stage"
+	-emit-module
+	-emit-module-path "$uniffi_stage/FinickyCore.swiftmodule"
+	-emit-object
+	-o "$uniffi_stage/FinickyCore.o"
+)
+if [ -n "${SDKROOT:-}" ]; then
+	swiftc_args+=(-sdk "$SDKROOT")
+fi
+swiftc "${swiftc_args[@]}" "$uniffi_stage/FinickyCore.swift"
+ar rcs "$uniffi_stage/libFinickyCoreSwift.a" "$uniffi_stage/FinickyCore.o"
 
 swift_stage="$build_stage/swift-build"
 swift build -c release \
 	--package-path "$repo_root/apps/finicky" \
 	--scratch-path "$swift_stage" \
-	--arch "$swift_arch" \
-	-Xswiftc -DFINICKY_WITH_GO \
-	-Xswiftc -I -Xswiftc "$go_stage" \
-	-Xlinker -L -Xlinker "$go_stage" \
-	-Xlinker -lfinickycore
+	--arch arm64 \
+	-Xswiftc -DFINICKY_WITH_RUST \
+	-Xswiftc -I -Xswiftc "$uniffi_stage" \
+	-Xlinker "$uniffi_stage/libFinickyCoreSwift.a" \
+	-Xlinker "$repo_root/apps/finicky/core/target/release/libfinicky_core.a"
 swift_bin_dir=$(swift build -c release \
 	--package-path "$repo_root/apps/finicky" \
 	--scratch-path "$swift_stage" \
-	--arch "$swift_arch" \
+	--arch arm64 \
 	--show-bin-path)
 cp "$swift_bin_dir/Finicky" "$app/Contents/MacOS/Finicky"
+strip -x "$app/Contents/MacOS/Finicky"
 
 codesign --force --sign - --options runtime --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
