@@ -496,10 +496,7 @@ impl Config {
             }
         }
 
-        let mut path = parsed.path().to_string();
-        if path.is_empty() && !host.is_empty() {
-            path = "/".to_string();
-        }
+        let path = extract_escaped_path(raw, &parsed, &host);
         let port = extract_explicit_port(raw)
             .or_else(|| parsed.port().map(|p| p.to_string()))
             .unwrap_or_default();
@@ -596,6 +593,91 @@ fn format_exec_error(rule_name: &str, err: ExecutionError) -> String {
         }
         other => format!("rule {rule_name:?}: {other}"),
     }
+}
+
+fn extract_escaped_path(raw: &str, parsed: &Url, host: &str) -> String {
+    let raw_path = match raw.split_once(':') {
+        Some((_, after_scheme)) => {
+            if let Some(after_slashes) = after_scheme.strip_prefix("//") {
+                let authority_end = after_slashes
+                    .find(['/', '?', '#'])
+                    .unwrap_or(after_slashes.len());
+                let tail = &after_slashes[authority_end..];
+                if tail.starts_with('/') {
+                    let end = tail.find(['?', '#']).unwrap_or(tail.len());
+                    Some(&tail[..end])
+                } else {
+                    Some("")
+                }
+            } else if after_scheme.starts_with('/') {
+                let end = after_scheme.find(['?', '#']).unwrap_or(after_scheme.len());
+                Some(&after_scheme[..end])
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
+    let mut path = match raw_path {
+        Some(p) => escape_raw_path(p),
+        None => parsed.path().to_string(),
+    };
+    if path.is_empty() && !host.is_empty() {
+        path = "/".to_string();
+    }
+    path
+}
+
+fn escape_raw_path(raw_path: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let bytes = raw_path.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%'
+            && i + 2 < bytes.len()
+            && hex_val(bytes[i + 1]).is_some()
+            && hex_val(bytes[i + 2]).is_some()
+        {
+            out.push('%');
+            out.push(bytes[i + 1] as char);
+            out.push(bytes[i + 2] as char);
+            i += 3;
+            continue;
+        }
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+                    | b'/'
+            )
+        {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        i += 1;
+    }
+    out
 }
 
 fn extract_explicit_port(raw: &str) -> Option<String> {
@@ -824,6 +906,18 @@ name="github"
 browser="work"
 when='url.host == "github.com" && url.path.matches("(?i)^/(datadog|ddoghq|ddoghq-sandbox)(/|$)")'
 [[rules]]
+name="dot-segments"
+browser="work"
+when='url.path == "/a/../b" || url.path == "/a/./b"'
+[[rules]]
+name="escaped-space"
+browser="work"
+when='url.path == "/a%20b/c"'
+[[rules]]
+name="empty-path-root"
+browser="work"
+when='url.host == "empty-path.example" && url.path == "/"'
+[[rules]]
 name="opener"
 browser="work"
 when='opener.bundle_id == "com.example.work" || modifiers.shift'
@@ -925,6 +1019,70 @@ when='opener.bundle_id == "com.example.work" || modifiers.shift'
                 raw: "https://github.com/%64doghq/repo",
                 profile: "",
                 rule: "default",
+                opener: Opener::default(),
+                shift: false,
+            },
+            Case {
+                name: "dot-dot segment preserved in url.path",
+                raw: "https://example.com/a/../b",
+                profile: "Work",
+                rule: "dot-segments",
+                opener: Opener::default(),
+                shift: false,
+            },
+            Case {
+                name: "dot-dot segment with query and fragment preserved",
+                raw: "https://example.com/a/../b?k=v#frag",
+                profile: "Work",
+                rule: "dot-segments",
+                opener: Opener::default(),
+                shift: false,
+            },
+            Case {
+                name: "single-dot segment preserved in url.path",
+                raw: "https://example.com/a/./b",
+                profile: "Work",
+                rule: "dot-segments",
+                opener: Opener::default(),
+                shift: false,
+            },
+            Case {
+                name: "dot-dot segment does not normalize into github org",
+                raw: "https://github.com/other/../ddoghq/repo",
+                profile: "",
+                rule: "default",
+                opener: Opener::default(),
+                shift: false,
+            },
+            Case {
+                name: "escaped path space preserved",
+                raw: "https://example.com/a%20b/c",
+                profile: "Work",
+                rule: "escaped-space",
+                opener: Opener::default(),
+                shift: false,
+            },
+            Case {
+                name: "raw space in path escaped like Go EscapedPath",
+                raw: "https://example.com/a b/c",
+                profile: "Work",
+                rule: "escaped-space",
+                opener: Opener::default(),
+                shift: false,
+            },
+            Case {
+                name: "empty hierarchical path becomes root slash",
+                raw: "https://empty-path.example",
+                profile: "Work",
+                rule: "empty-path-root",
+                opener: Opener::default(),
+                shift: false,
+            },
+            Case {
+                name: "empty hierarchical path with query becomes root slash",
+                raw: "https://empty-path.example?k=1",
+                profile: "Work",
+                rule: "empty-path-root",
                 opener: Opener::default(),
                 shift: false,
             },
