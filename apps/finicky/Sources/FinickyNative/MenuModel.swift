@@ -17,11 +17,26 @@ public final class MenuModel {
         }
     }
 
-    public static let maxDisplayLines = 40
-    public static let maxLineLength = 110
-    public static let truncatedPrefixLength = 107
-    public static let overflowNotice = "More details available with Copy"
-    public static let starterConfig = """
+    public enum MenuAction: Equatable, Sendable {
+        case openConfig
+        case reloadConfig
+        case copyDetails
+        case viewLogs
+        case quit
+    }
+
+    public enum MenuEntry: Equatable, Sendable {
+        case statusLine(DisplayLine)
+        case separator
+        case action(title: String, action: MenuAction, enabled: Bool)
+        case submenu(title: String, items: [MenuEntry])
+    }
+
+    public nonisolated static let maxDisplayLines = 40
+    public nonisolated static let maxLineLength = 110
+    public nonisolated static let truncatedPrefixLength = 107
+    public nonisolated static let overflowNotice = "More details available with Copy"
+    public nonisolated static let starterConfig = """
         default_browser = "chrome"
 
         [browsers.chrome]
@@ -50,7 +65,7 @@ public final class MenuModel {
     private let copyToPasteboardHandler: @MainActor (_ text: String) -> Void
 
     @ObservationIgnored
-    private let requestShowMenuHandler: @MainActor () -> Void
+    private let requestShowMenuHandler: @MainActor (_ onOpened: @escaping @MainActor () -> Void) -> Void
 
     public init(
         configuredVisible: Bool = true,
@@ -58,15 +73,15 @@ public final class MenuModel {
         onMenuOpened: @escaping @MainActor () -> Void = {},
         openFileHandler: (@MainActor (_ path: String, _ bundleID: String, _ onError: @escaping @MainActor (Error) -> Void) -> Void)? = nil,
         copyToPasteboardHandler: (@MainActor (_ text: String) -> Void)? = nil,
-        requestShowMenuHandler: (@MainActor () -> Void)? = nil
+        requestShowMenuHandler: (@MainActor (_ onOpened: @escaping @MainActor () -> Void) -> Void)? = nil
     ) {
         self.configuredVisible = configuredVisible
         self.onReload = onReload
         self.onMenuOpened = onMenuOpened
         self.openFileHandler = openFileHandler ?? Self.defaultOpenFile
         self.copyToPasteboardHandler = copyToPasteboardHandler ?? Self.defaultCopyToPasteboard
-        self.requestShowMenuHandler = requestShowMenuHandler ?? {
-            StatusBarMenuOpener.openMenuWhenAvailable()
+        self.requestShowMenuHandler = requestShowMenuHandler ?? { onOpened in
+            StatusBarMenuOpener.openMenuWhenAvailable(onOpened: onOpened)
         }
     }
 
@@ -135,6 +150,23 @@ public final class MenuModel {
         return result
     }
 
+    public var configMenuItems: [MenuEntry] {
+        var items: [MenuEntry] = displayLines.map { .statusLine($0) }
+        items.append(.separator)
+        items.append(.action(title: "Open", action: .openConfig, enabled: canOpenConfig))
+        items.append(.action(title: "Reload", action: .reloadConfig, enabled: canReloadConfig))
+        items.append(.action(title: "Copy", action: .copyDetails, enabled: canCopyDetails))
+        return items
+    }
+
+    public var menuItems: [MenuEntry] {
+        [
+            .submenu(title: "Config", items: configMenuItems),
+            .action(title: "View Logs", action: .viewLogs, enabled: canViewLogs),
+            .action(title: "Quit", action: .quit, enabled: true),
+        ]
+    }
+
     public var tooltip: String {
         let firstLine = details.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
         return "Finicky: \(firstLine)"
@@ -169,9 +201,39 @@ public final class MenuModel {
         onMenuOpened()
     }
 
+    public func notifyMenuClosed() {
+        forcedVisible = false
+    }
+
     public func requestShowMenu() {
         forcedVisible = true
-        requestShowMenuHandler()
+        requestShowMenuHandler { [weak self] in
+            self?.forcedVisible = false
+        }
+    }
+
+    public func applyTooltips(to menu: NSMenu) {
+        let lines = displayLines
+        if applyOrderedTooltips(to: menu, lines: lines) {
+            return
+        }
+        for item in menu.items {
+            if let submenu = item.submenu, applyOrderedTooltips(to: submenu, lines: lines) {
+                return
+            }
+        }
+    }
+
+    @discardableResult
+    private func applyOrderedTooltips(to menu: NSMenu, lines: [DisplayLine]) -> Bool {
+        guard !lines.isEmpty, menu.items.count >= lines.count else { return false }
+        for (index, line) in lines.enumerated() where menu.items[index].title != line.title {
+            return false
+        }
+        for (index, line) in lines.enumerated() {
+            menu.items[index].toolTip = line.fullText
+        }
+        return true
     }
 
     public func openConfig() {

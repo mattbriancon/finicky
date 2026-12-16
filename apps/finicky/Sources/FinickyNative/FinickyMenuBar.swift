@@ -8,9 +8,10 @@ public struct FinickyApp: App {
     public init() {}
 
     public var body: some Scene {
+        let isInserted = model.isStatusItemVisible
         MenuBarExtra(
             isInserted: Binding(
-                get: { model.isStatusItemVisible },
+                get: { isInserted },
                 set: { _ in }
             )
         ) {
@@ -26,33 +27,54 @@ struct FinickyMenuContent: View {
     let model: MenuModel
 
     var body: some View {
-        Menu("Config") {
-            ForEach(model.displayLines) { line in
-                Text(verbatim: line.title)
-                    .help(line.fullText)
+        ForEach(Array(model.menuItems.enumerated()), id: \.offset) { _, entry in
+            switch entry {
+            case let .submenu(title, items):
+                Menu(title) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        renderLeaf(item)
+                    }
+                }
+            default:
+                renderLeaf(entry)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func renderLeaf(_ entry: MenuModel.MenuEntry) -> some View {
+        switch entry {
+        case let .statusLine(line):
+            Text(verbatim: line.title)
+                .help(line.fullText)
+        case .separator:
             Divider()
-            Button("Open") {
-                model.openConfig()
+        case let .action(title, action, enabled):
+            if action == .quit {
+                Button(title) {
+                    perform(action)
+                }
+                .disabled(!enabled)
+                .keyboardShortcut("q")
+            } else {
+                Button(title) {
+                    perform(action)
+                }
+                .disabled(!enabled)
             }
-            .disabled(!model.canOpenConfig)
-            Button("Reload") {
-                model.reload()
-            }
-            .disabled(!model.canReloadConfig)
-            Button("Copy") {
-                model.copyDetails()
-            }
-            .disabled(!model.canCopyDetails)
+        case .submenu:
+            EmptyView()
         }
-        Button("View Logs") {
-            model.viewLogs()
+    }
+
+    private func perform(_ action: MenuModel.MenuAction) {
+        switch action {
+        case .openConfig: model.openConfig()
+        case .reloadConfig: model.reload()
+        case .copyDetails: model.copyDetails()
+        case .viewLogs: model.viewLogs()
+        case .quit: NSApp.terminate(nil)
         }
-        .disabled(!model.canViewLogs)
-        Button("Quit") {
-            NSApp.terminate(nil)
-        }
-        .keyboardShortcut("q")
     }
 }
 
@@ -109,15 +131,22 @@ enum StatusBarMenuOpener {
         return nil
     }
 
-    static func openMenuWhenAvailable(remainingAttempts: Int = 5) {
+    static func openMenuWhenAvailable(
+        remainingAttempts: Int = 40,
+        onOpened: @escaping @MainActor () -> Void = {}
+    ) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 if let button = findStatusBarButton(in: NSApp.windows) {
                     button.performClick(nil)
+                    onOpened()
                 } else if remainingAttempts > 0 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
                         MainActor.assumeIsolated {
-                            openMenuWhenAvailable(remainingAttempts: remainingAttempts - 1)
+                            openMenuWhenAvailable(
+                                remainingAttempts: remainingAttempts - 1,
+                                onOpened: onOpened
+                            )
                         }
                     }
                 }

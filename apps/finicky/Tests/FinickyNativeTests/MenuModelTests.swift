@@ -1,6 +1,8 @@
 import AppKit
 import FinickyNative
 import Foundation
+import Observation
+import os
 import Testing
 
 @Suite("MenuModel")
@@ -66,6 +68,83 @@ struct MenuModelTests {
         #expect(openings == 1)
     }
 
+    struct MenuStructureCase: Sendable {
+        let label: String
+        let configPath: String
+        let logPath: String
+        let expectOpenEnabled: Bool
+        let expectLogsEnabled: Bool
+    }
+
+    @Test(
+        "Builds top-level [Config, View Logs, Quit] order with non-actionable status lines above separator and Open/Reload/Copy",
+        arguments: [
+            MenuStructureCase(
+                label: "both paths present",
+                configPath: "/test/finicky.toml",
+                logPath: "/test/Finicky.log",
+                expectOpenEnabled: true,
+                expectLogsEnabled: true
+            ),
+            MenuStructureCase(
+                label: "missing config path disables Open only",
+                configPath: "",
+                logPath: "/test/Finicky.log",
+                expectOpenEnabled: false,
+                expectLogsEnabled: true
+            ),
+            MenuStructureCase(
+                label: "missing log path disables View Logs only",
+                configPath: "/test/finicky.toml",
+                logPath: "",
+                expectOpenEnabled: true,
+                expectLogsEnabled: false
+            ),
+            MenuStructureCase(
+                label: "both paths missing disables Open and View Logs",
+                configPath: "",
+                logPath: "",
+                expectOpenEnabled: false,
+                expectLogsEnabled: false
+            ),
+        ]
+    )
+    func menuStructureAndActionEnablement(testCase: MenuStructureCase) {
+        let model = MenuModel()
+        model.setStatus(
+            path: testCase.configPath,
+            message: "Loaded configuration\n4 rules",
+            logPath: testCase.logPath,
+            failed: false
+        )
+
+        let topLevel = model.menuItems
+        #expect(topLevel.count == 3)
+
+        guard case let .submenu(configTitle, configItems) = topLevel[0] else {
+            Issue.record("Expected Config submenu at index 0")
+            return
+        }
+        #expect(configTitle == "Config")
+        #expect(topLevel[1] == .action(title: "View Logs", action: .viewLogs, enabled: testCase.expectLogsEnabled))
+        #expect(topLevel[2] == .action(title: "Quit", action: .quit, enabled: true))
+
+        #expect(configItems.count >= 4)
+        let statusPrefix = configItems.dropLast(4)
+        #expect(statusPrefix.count == model.displayLines.count)
+        for (entry, expectedLine) in zip(statusPrefix, model.displayLines) {
+            #expect(entry == .statusLine(expectedLine))
+        }
+
+        let bottomFour = Array(configItems.suffix(4))
+        #expect(bottomFour == [
+            .separator,
+            .action(title: "Open", action: .openConfig, enabled: testCase.expectOpenEnabled),
+            .action(title: "Reload", action: .reloadConfig, enabled: true),
+            .action(title: "Copy", action: .copyDetails, enabled: true),
+        ])
+    }
+
     @Test("Exposes configuration errors, overrides icon visibility, and clears on recovery")
     func errorExposureAndRecovery() {
         let model = MenuModel(configuredVisible: false)
@@ -95,6 +174,65 @@ struct MenuModelTests {
         #expect(model.displayLines.map(\.title).contains("5 rules"))
         #expect(!model.details.contains("invalid expression"))
         #expect(NSApplication.shared.windows.isEmpty)
+    }
+
+    @Test("Notifies Observation observers when hide_icon visibility toggles on error and recovery")
+    func observationTracksVisibilityTransitions() {
+        let model = MenuModel(configuredVisible: false)
+        let changes = OSAllocatedUnfairLock(initialState: 0)
+
+        withObservationTracking {
+            _ = model.isStatusItemVisible
+        } onChange: {
+            changes.withLock { $0 += 1 }
+        }
+        #expect(!model.isStatusItemVisible)
+
+        model.setStatus(path: "/test/finicky.toml", message: "Invalid config", logPath: "/test/Finicky.log", failed: true)
+        #expect(changes.withLock { $0 } == 1)
+        #expect(model.isStatusItemVisible)
+
+        withObservationTracking {
+            _ = model.isStatusItemVisible
+        } onChange: {
+            changes.withLock { $0 += 1 }
+        }
+
+        model.setStatus(path: "/test/finicky.toml", message: "Loaded configuration", logPath: "/test/Finicky.log", failed: false)
+        #expect(changes.withLock { $0 } == 2)
+        #expect(!model.isStatusItemVisible)
+    }
+
+    @Test("Clears forced visibility after menu opens so hide_icon re-hides on later updates")
+    func forcedVisibilityClearsAfterMenuOpens() {
+        var triggerOpened: (@MainActor () -> Void)?
+        let model = MenuModel(
+            configuredVisible: false,
+            requestShowMenuHandler: { onOpened in
+                triggerOpened = onOpened
+            }
+        )
+        model.setStatus(path: "/test/finicky.toml", message: "Loaded configuration", logPath: "/test/Finicky.log", failed: false)
+        #expect(!model.isStatusItemVisible)
+
+        model.requestShowMenu()
+        #expect(model.forcedVisible)
+        #expect(model.isStatusItemVisible)
+
+        // Simulates performClick(nil) completing on the status bar button
+        triggerOpened?()
+        #expect(!model.forcedVisible)
+        #expect(!model.isStatusItemVisible)
+
+        // Also verifies didEndTracking path when icon was shown and opened manually
+        model.requestShowMenu()
+        #expect(model.isStatusItemVisible)
+        model.notifyMenuClosed()
+        #expect(!model.forcedVisible)
+        #expect(!model.isStatusItemVisible)
+
+        model.setStatus(path: "/test/finicky.toml", message: "Loaded configuration\n6 rules", logPath: "/test/Finicky.log", failed: false)
+        #expect(!model.isStatusItemVisible)
     }
 
     @Test("Surfaces action errors inline without creating windows and clears them on next status")
@@ -130,8 +268,44 @@ struct MenuModelTests {
         #expect(!model.details.contains("Cannot open the log file"))
     }
 
-    @Test("Caps displayed diagnostic lines at 40 plus overflow notice while preserving complete details for Copy")
-    func longDiagnosticsCappedInMenuButPreservedInDetails() {
+    struct DiagnosticCapCase: Sendable {
+        let label: String
+        let messageLineCount: Int
+        let expectedDisplayCount: Int
+        let expectOverflowNotice: Bool
+        let expectedPreservedSubstring: String
+    }
+
+    @Test(
+        "Caps displayed diagnostic lines at 40 plus overflow notice while preserving complete details for Copy",
+        arguments: [
+            // 38 message lines + "Configuration" + path = 40 non-empty lines (exact limit, no notice)
+            DiagnosticCapCase(
+                label: "40 total lines has no overflow notice",
+                messageLineCount: 38,
+                expectedDisplayCount: 40,
+                expectOverflowNotice: false,
+                expectedPreservedSubstring: "Diagnostic line 37"
+            ),
+            // 39 message lines + "Configuration" + path = 41 non-empty lines (1 over limit, notice shown)
+            DiagnosticCapCase(
+                label: "41 total lines appends overflow notice",
+                messageLineCount: 39,
+                expectedDisplayCount: 41,
+                expectOverflowNotice: true,
+                expectedPreservedSubstring: "Diagnostic line 38"
+            ),
+            // 101 message lines ("Finicky needs attention" + 100 lines) + 2 config lines = 103 lines
+            DiagnosticCapCase(
+                label: "101 message lines caps at 41 displayed and preserves line 99",
+                messageLineCount: 101,
+                expectedDisplayCount: 41,
+                expectOverflowNotice: true,
+                expectedPreservedSubstring: "Diagnostic line 99"
+            ),
+        ]
+    )
+    func diagnosticLineCap(testCase: DiagnosticCapCase) {
         var copiedText: String?
         let model = MenuModel(
             configuredVisible: false,
@@ -139,7 +313,7 @@ struct MenuModelTests {
         )
 
         var lines = ["Finicky needs attention"]
-        for i in 0..<100 {
+        for i in 1..<testCase.messageLineCount {
             lines.append("Diagnostic line \(i)")
         }
 
@@ -150,15 +324,16 @@ struct MenuModelTests {
             failed: true
         )
 
-        // 40 status lines + 1 overflow notice (with separator + 3 actions = 45 submenu items total)
-        #expect(model.displayLines.count == 41)
-        #expect(model.displayLines.last?.title == "More details available with Copy")
-        #expect(model.details.contains("Diagnostic line 99"))
+        #expect(model.displayLines.count == testCase.expectedDisplayCount)
+        #expect((model.displayLines.last?.title == MenuModel.overflowNotice) == testCase.expectOverflowNotice)
+        #expect(model.configMenuItems.count == testCase.expectedDisplayCount + 4)
+        #expect(model.details.contains(testCase.expectedPreservedSubstring))
+        #expect(model.details.contains("/test/finicky.toml"))
         #expect(NSApplication.shared.windows.isEmpty)
 
         model.copyDetails()
         #expect(copiedText == model.details)
-        #expect(copiedText?.contains("Diagnostic line 99") == true)
+        #expect(copiedText?.contains(testCase.expectedPreservedSubstring) == true)
     }
 
     struct TruncationCase: Sendable {
@@ -192,6 +367,42 @@ struct MenuModelTests {
         } else {
             #expect(display?.title == line)
         }
+    }
+
+    @Test("Applies untruncated per-line tooltips onto tracked NSMenu items including colliding prefixes")
+    func applyTooltipsToNSMenu() {
+        let prefix = String(repeating: "x", count: 107)
+        let firstFull = prefix + "-first-suffix"
+        let secondFull = prefix + "-second-suffix"
+
+        let model = MenuModel()
+        model.setStatus(
+            path: "/test/finicky.toml",
+            message: "\(firstFull)\n\(secondFull)",
+            logPath: "/test/Finicky.log",
+            failed: false
+        )
+
+        let configSubmenu = NSMenu(title: "Config")
+        for line in model.displayLines {
+            configSubmenu.addItem(NSMenuItem(title: line.title, action: nil, keyEquivalent: ""))
+        }
+        configSubmenu.addItem(.separator())
+        configSubmenu.addItem(NSMenuItem(title: "Open", action: nil, keyEquivalent: ""))
+
+        let rootMenu = NSMenu(title: "Finicky")
+        let configItem = NSMenuItem(title: "Config", action: nil, keyEquivalent: "")
+        configItem.submenu = configSubmenu
+        rootMenu.addItem(configItem)
+
+        model.applyTooltips(to: rootMenu)
+
+        #expect(configSubmenu.items[0].title == prefix + "…")
+        #expect(configSubmenu.items[0].toolTip == firstFull)
+        #expect(configSubmenu.items[1].title == prefix + "…")
+        #expect(configSubmenu.items[1].toolTip == secondFull)
+        #expect(configSubmenu.items[2].toolTip == "Configuration")
+        #expect(configSubmenu.items[3].toolTip == "/test/finicky.toml")
     }
 
     struct StateCase: Sendable {
@@ -282,7 +493,7 @@ struct MenuModelTests {
         var showMenuInvocations = 0
         let model = MenuModel(
             configuredVisible: testCase.configuredVisible,
-            requestShowMenuHandler: { showMenuInvocations += 1 }
+            requestShowMenuHandler: { _ in showMenuInvocations += 1 }
         )
         model.setStatus(
             path: testCase.configPath,
@@ -304,13 +515,38 @@ struct MenuModelTests {
         #expect(model.isStatusItemVisible == testCase.expectVisible)
     }
 
-    @Test("Creates starter TOML and opens in TextEdit when config file does not exist")
-    func openConfigCreatesStarterAndOpensInTextEdit() throws {
+    struct OpenConfigCase: Sendable {
+        let label: String
+        let existingContents: String?
+        let expectedContentsAfterOpen: String
+    }
+
+    @Test(
+        "Creates starter TOML when missing, preserves existing config untouched, and opens in TextEdit",
+        arguments: [
+            OpenConfigCase(
+                label: "missing file creates starter TOML",
+                existingContents: nil,
+                expectedContentsAfterOpen: MenuModel.starterConfig
+            ),
+            OpenConfigCase(
+                label: "existing file is not overwritten",
+                existingContents: "default_browser = \"safari\"\n\n[browsers.safari]\napp = \"Safari\"\n",
+                expectedContentsAfterOpen: "default_browser = \"safari\"\n\n[browsers.safari]\napp = \"Safari\"\n"
+            ),
+        ]
+    )
+    func openConfigCreatesOrPreservesFile(testCase: OpenConfigCase) throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("finicky-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let configURL = tempDir.appendingPathComponent("nested/finicky.toml")
+        if let existing = testCase.existingContents {
+            try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try existing.write(to: configURL, atomically: true, encoding: .utf8)
+        }
+
         var openedPath: String?
         var openedBundleID: String?
 
@@ -329,8 +565,8 @@ struct MenuModelTests {
 
         model.openConfig()
 
-        let written = try String(contentsOf: configURL, encoding: .utf8)
-        #expect(written == MenuModel.starterConfig)
+        let contents = try String(contentsOf: configURL, encoding: .utf8)
+        #expect(contents == testCase.expectedContentsAfterOpen)
         #expect(openedPath == configURL.path)
         #expect(openedBundleID == "com.apple.TextEdit")
         #expect(!model.isFailed)

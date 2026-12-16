@@ -5,7 +5,6 @@ import Foundation
 public final class FinickyAppDelegate: NSObject, NSApplicationDelegate {
     private var receivedURL = false
     private var foregroundObserver: NSObjectProtocol?
-    private var menuTrackingObserver: NSObjectProtocol?
 
     public override init() {
         super.init()
@@ -31,15 +30,19 @@ public final class FinickyAppDelegate: NSObject, NSApplicationDelegate {
         let frontBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         runtime.bridge.observeForeground(frontBundleID)
 
-        menuTrackingObserver = NotificationCenter.default.addObserver(
-            forName: NSMenu.didBeginTrackingNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            MainActor.assumeIsolated {
-                FinickyRuntime.shared.menuModel.notifyMenuOpened()
-            }
-        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMenuBeginTracking(_:)),
+            name: NSMenu.didBeginTrackingNotification,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMenuEndTracking(_:)),
+            name: NSMenu.didEndTrackingNotification,
+            object: nil
+        )
 
         NSAppleEventManager.shared().setEventHandler(
             self,
@@ -47,6 +50,20 @@ public final class FinickyAppDelegate: NSObject, NSApplicationDelegate {
             forEventClass: AEEventClass(kInternetEventClass),
             andEventID: AEEventID(kAEGetURL)
         )
+    }
+
+    @objc
+    private func handleMenuBeginTracking(_ notification: Notification) {
+        let model = FinickyRuntime.shared.menuModel
+        model.notifyMenuOpened()
+        if let trackedMenu = notification.object as? NSMenu {
+            model.applyTooltips(to: trackedMenu)
+        }
+    }
+
+    @objc
+    private func handleMenuEndTracking(_ notification: Notification) {
+        FinickyRuntime.shared.menuModel.notifyMenuClosed()
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
